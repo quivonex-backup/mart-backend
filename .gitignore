@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # ===== Python =====
 __pycache__/
 *.py[cod]
@@ -61,3 +62,27 @@ desktop.ini
 
 # ===== Claude Code local files =====
 .claude/settings.local.json
+=======
+# Python build and cache artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Local development files and databases
+.git/
+.gitignore
+db.sqlite3
+staticfiles/
+.env
+
+# IDE configurations
+.vscode/
+.idea/
+>>>>>>> origin/main
