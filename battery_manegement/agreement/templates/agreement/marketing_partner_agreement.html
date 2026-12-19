@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Marketing Partner Agreement</title>
+<style>
+  @page {
+    size: A4;
+    margin: 22mm 18mm 20mm 18mm;
+    @top-right {
+      content: "Agreement No: {{ agreement_number }}";
+      font-family: "DejaVu Serif", "Times New Roman", Times, serif;
+      font-size: 8.5pt;
+      color: #444;
+    }
+    @bottom-center {
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: "DejaVu Serif", "Times New Roman", Times, serif;
+      font-size: 8.5pt;
+      color: #666;
+    }
+  }
+
+  body {
+    font-family: "DejaVu Serif", "Times New Roman", Times, serif;
+    font-size: 11pt;
+    line-height: 1.55;
+    color: #000;
+    text-align: justify;
+  }
+
+  h1 {
+    font-size: 22pt;
+    text-align: center;
+    margin: 40mm 0 6mm;
+    letter-spacing: 1px;
+  }
+  h2 {
+    font-size: 13pt;
+    border-bottom: 1px solid #333;
+    padding-bottom: 2mm;
+    margin-top: 0;
+    margin-bottom: 4mm;
+  }
+  h3 {
+    font-size: 11.5pt;
+    margin-top: 6mm;
+    margin-bottom: 2mm;
+  }
+  p {
+    margin: 0 0 3.5mm;
+    text-align: justify;
+  }
+  ul, ol {
+    margin: 0 0 3.5mm 6mm;
+    padding-left: 6mm;
+  }
+  li {
+    margin-bottom: 2mm;
+  }
+
+  .page-break {
+    page-break-after: always;
+  }
+
+  .center { text-align: center; }
+  .right  { text-align: right; }
+  .small  { font-size: 9pt; color: #444; }
+  .muted  { color: #555; }
+  .nobreak { page-break-inside: avoid; }
+
+  table.kv {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 4mm 0 6mm;
+  }
+  table.kv td {
+    padding: 2mm 0;
+    vertical-align: top;
+    border-bottom: 1px dotted #ccc;
+    font-size: 10.5pt;
+  }
+  table.kv td:first-child {
+    width: 42%;
+    font-weight: bold;
+  }
+
+  table.grid {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 4mm 0 6mm;
+    font-size: 10pt;
+  }
+  table.grid th,
+  table.grid td {
+    border: 1px solid #333;
+    padding: 2.5mm 3mm;
+    vertical-align: top;
+    text-align: left;
+  }
+  table.grid th {
+    background: #eee;
+    font-weight: bold;
+  }
+  table.grid td.center { text-align: center; }
+
+  .sig-table {
+    width: 100%;
+    margin-top: 30mm;
+    border-collapse: collapse;
+  }
+  .sig-table td {
+    width: 50%;
+    text-align: center;
+    vertical-align: bottom;
+    padding: 0 6mm;
+  }
+  .sig-img {
+    display: block;
+    margin: 0 auto 3mm;
+    max-width: 140px;
+    max-height: 60px;
+    object-fit: contain;
+  }
+  .sig-line {
+    border-top: 1px solid #333;
+    padding-top: 2mm;
+    margin-top: 4mm;
+    font-size: 10pt;
+  }
+
+  .stamp-table {
+    width: 100%;
+    margin-top: 25mm;
+    border-collapse: collapse;
+  }
+  .stamp-table td {
+    width: 50%;
+    text-align: center;
+    vertical-align: bottom;
+    padding: 0 6mm;
+  }
+  .stamp-img {
+    display: block;
+    margin: 0 auto 3mm;
+    max-width: 130px;
+    max-height: 130px;
+    object-fit: contain;
+  }
+
+  .rejection-banner {
+    margin-top: 15mm;
+    border: 1.5px solid #900;
+    color: #900;
+    padding: 3mm 4mm;
+    font-size: 10.5pt;
+  }
+  .rejection-banner strong { display: block; margin-bottom: 1.5mm; }
+</style>
+</head>
+<body>
+
+{% include "agreement/partner_pages/1.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/2.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/3.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/4.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/5.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/6.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/7.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/8.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/9.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/10.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/11.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/12.html" %}<div class="page-break"></div>
+{% include "agreement/partner_pages/13.html" %}
+
+</body>
+</html>

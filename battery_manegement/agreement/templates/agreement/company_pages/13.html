@@ -1,0 +1,45 @@
+<h2>Execution and Signatures</h2>
+
+<p>
+  In witness whereof, the Parties have executed this Agreement as of the
+  Effective Date, in two originals, each of which shall be deemed an original
+  and all of which together shall constitute one and the same instrument.
+</p>
+
+<h3 style="margin-top:8mm;">Signatures</h3>
+
+<table class="sig-table">
+  <tr>
+    <td>
+      <div class="sig-slot">
+        {% if qnx_sign_url %}
+          <img src="{{ qnx_sign_url }}" class="sig-img" alt="QNX Sign">
+        {% endif %}
+      </div>
+      <div class="sig-line">
+        <strong>For QNX Mart</strong><br>
+        {{ qnx_representative }}<br>
+        <span class="small">Authorised Signatory</span>
+      </div>
+    </td>
+    <td>
+      <div class="sig-slot">
+        {% if company_sign_url %}
+          <img src="{{ company_sign_url }}" class="sig-img" alt="Company Sign">
+        {% endif %}
+      </div>
+      <div class="sig-line">
+        <strong>For {{ company_name }}</strong><br>
+        {{ company_owner_name }}<br>
+        <span class="small">Authorised Signatory</span>
+      </div>
+    </td>
+  </tr>
+</table>
+
+{% if rejection_reason %}
+<div class="rejection-banner">
+  <strong>Agreement Status: Rejected</strong>
+  Reason: {{ rejection_reason }}
+</div>
+{% endif %}

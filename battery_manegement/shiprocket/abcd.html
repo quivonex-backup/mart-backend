@@ -1,0 +1,300 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UPI Refund Scanner</title>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 25px 15px;
+      font-family: Arial, sans-serif;
+      background: #f3f5fb;
+      color: #222;
+    }
+
+    .container {
+      max-width: 440px;
+      margin: 20px auto;
+      padding: 25px;
+      background: #fff;
+      border-radius: 16px;
+      box-shadow: 0 5px 25px rgba(0, 0, 0, 0.09);
+      text-align: center;
+    }
+
+    h2 {
+      margin-top: 0;
+      color: #303f9f;
+    }
+
+    .subtitle {
+      color: #666;
+      font-size: 14px;
+      margin-bottom: 25px;
+    }
+
+    .form-group {
+      margin-bottom: 18px;
+      text-align: left;
+    }
+
+    label {
+      display: block;
+      font-weight: bold;
+      margin-bottom: 8px;
+    }
+
+    input {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #ccd0dc;
+      border-radius: 8px;
+      font-size: 16px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: #303f9f;
+    }
+
+    button {
+      width: 100%;
+      padding: 13px;
+      margin-top: 8px;
+      background: #303f9f;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #252f80;
+    }
+
+    #qrSection {
+      display: none;
+      margin-top: 25px;
+      padding-top: 20px;
+      border-top: 1px solid #eee;
+    }
+
+    #qrcode {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 15px;
+      min-height: 220px;
+    }
+
+    #qrcode img,
+    #qrcode canvas {
+      max-width: 100%;
+      height: auto;
+    }
+
+    .amount {
+      color: #178348;
+      font-size: 25px;
+      font-weight: bold;
+      margin: 12px 0;
+    }
+
+    .upi-text {
+      overflow-wrap: anywhere;
+      color: #555;
+      font-size: 14px;
+    }
+
+    .error {
+      display: none;
+      margin-top: 15px;
+      color: #c62828;
+      font-size: 14px;
+    }
+
+    .note {
+      font-size: 12px;
+      color: #777;
+      line-height: 1.5;
+      margin-top: 20px;
+    }
+
+    #downloadBtn {
+      background: #16834a;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="container">
+    <h2>UPI Refund Scanner</h2>
+    <p class="subtitle">
+      Enter UPI ID and amount to generate a payment QR code.
+    </p>
+
+    <form id="upiForm">
+      <div class="form-group">
+        <label for="upiId">UPI ID</label>
+        <input
+          type="text"
+          id="upiId"
+          placeholder="example@okaxis"
+          autocomplete="off"
+          required
+        >
+      </div>
+
+      <div class="form-group">
+        <label for="amount">Refund Amount (INR ₹)</label>
+        <input
+          type="number"
+          id="amount"
+          placeholder="Enter amount"
+          min="0.01"
+          max="10000000"
+          step="0.01"
+          required
+        >
+      </div>
+
+      <button type="submit">Generate Scanner</button>
+    </form>
+
+    <p id="error" class="error"></p>
+
+    <div id="qrSection">
+      <h3>Scan with UPI App</h3>
+
+      <div id="qrcode"></div>
+
+      <div class="amount" id="displayAmount"></div>
+      <p class="upi-text">
+        UPI ID: <strong id="displayUpi"></strong>
+      </p>
+
+      <button type="button" id="downloadBtn">
+        Download QR Code
+      </button>
+    </div>
+
+    <p class="note">
+      This QR code prepares a UPI payment request. It does not execute
+      a refund or confirm that money has been transferred. Verify the
+      recipient and amount in your UPI app before authorizing payment.
+    </p>
+  </div>
+
+  <script>
+    const form = document.getElementById("upiForm");
+    const qrSection = document.getElementById("qrSection");
+    const qrContainer = document.getElementById("qrcode");
+    const error = document.getElementById("error");
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+
+      error.style.display = "none";
+      qrSection.style.display = "none";
+      qrContainer.innerHTML = "";
+
+      if (typeof QRCode === "undefined") {
+        showError("QR library could not load. Check your internet connection.");
+        return;
+      }
+
+      const upiId = document.getElementById("upiId")
+        .value.trim();
+
+      const amountValue = document.getElementById("amount")
+        .value.trim();
+
+      const amount = Number(amountValue);
+
+      // Basic UPI ID validation
+      const upiPattern = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9.-]{2,64}$/;
+
+      if (!upiPattern.test(upiId)) {
+        showError("Please enter a valid UPI ID, e.g. name@okaxis.");
+        return;
+      }
+
+      if (
+        amountValue === "" ||
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        amount > 10000000
+      ) {
+        showError("Please enter a valid amount in INR.");
+        return;
+      }
+
+      // Create UPI payment URI
+      const params = new URLSearchParams({
+        pa: upiId,
+        am: amount.toFixed(2),
+        cu: "INR"
+      });
+
+      const upiLink = "upi://pay?" + params.toString();
+
+      document.getElementById("displayUpi").textContent = upiId;
+      document.getElementById("displayAmount").textContent =
+        "₹" + amount.toFixed(2);
+
+      new QRCode(qrContainer, {
+        text: upiLink,
+        width: 220,
+        height: 220,
+        colorDark: "#000000",
+        colorLight: "#ffffff",
+        correctLevel: QRCode.CorrectLevel.M
+      });
+
+      qrSection.style.display = "block";
+    });
+
+    function showError(message) {
+      error.textContent = message;
+      error.style.display = "block";
+    }
+
+    document.getElementById("downloadBtn")
+      .addEventListener("click", function () {
+        const canvas = qrContainer.querySelector("canvas");
+        const image = qrContainer.querySelector("img");
+
+        let imageUrl = "";
+
+        if (canvas) {
+          imageUrl = canvas.toDataURL("image/png");
+        } else if (image) {
+          imageUrl = image.src;
+        }
+
+        if (!imageUrl) {
+          showError("Please generate a QR code first.");
+          return;
+        }
+
+        const link = document.createElement("a");
+        link.href = imageUrl;
+        link.download = "upi-refund-scanner.png";
+        link.click();
+      });
+  </script>
+
+</body>
+</html>

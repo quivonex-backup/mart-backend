@@ -1,0 +1,85 @@
+<h2>11. Dispute Resolution, Governing Law and Jurisdiction</h2>
+
+<h3>11.1 Amicable Resolution</h3>
+<p>
+  Any dispute arising out of or in connection with this Agreement shall first
+  be attempted to be resolved amicably by good-faith discussions between the
+  Parties within thirty (30) days of written notice of the dispute.
+</p>
+
+<h3>11.2 Arbitration</h3>
+<p>
+  If the dispute is not resolved amicably within the period specified in
+  Section 11.1, it shall be referred to and finally resolved by arbitration
+  under the Arbitration and Conciliation Act, 1996, as amended. The seat and
+  venue of arbitration shall be <strong>Pune, Maharashtra</strong>. The
+  arbitration shall be conducted by a sole arbitrator mutually appointed by the
+  Parties, and the language of the arbitration shall be English. The award of
+  the arbitrator shall be final and binding on the Parties.
+</p>
+
+<h3>11.3 Governing Law and Jurisdiction</h3>
+<p>
+  This Agreement shall be governed by and construed in accordance with the laws
+  of India. Subject to Section 11.2, the courts at <strong>Pune,
+  Maharashtra</strong> shall have exclusive jurisdiction over any matter arising
+  out of or in connection with this Agreement.
+</p>
+
+<h2>12. General Provisions</h2>
+
+<h3>12.1 Entire Agreement</h3>
+<p>
+  This Agreement, together with its Annexure A, constitutes the entire
+  agreement between the Parties in respect of its subject matter and supersedes
+  all prior agreements, understandings and representations.
+</p>
+
+<h3>12.2 Amendment</h3>
+<p>No amendment, modification or waiver of any provision of this Agreement shall be effective unless in writing and signed by both Parties.</p>
+
+<h3>12.3 Notices</h3>
+<p>
+  All notices under this Agreement shall be in writing and delivered by hand,
+  by registered post with acknowledgement due, or by email to the addresses set
+  out in Section 3, with a copy (in the case of email) confirmed by courier.
+</p>
+
+<h3>12.4 Assignment</h3>
+<p>
+  Neither Party may assign, transfer or sub-contract this Agreement or any of
+  its rights or obligations without the prior written consent of the other
+  Party, except that the Platform may assign this Agreement to a successor in
+  connection with a merger, acquisition or sale of all or substantially all of
+  its assets.
+</p>
+
+<h3>12.5 Severability and Waiver</h3>
+<p>
+  If any provision of this Agreement is held invalid or unenforceable, the
+  remaining provisions shall continue in full force. No failure or delay by
+  either Party in exercising any right shall operate as a waiver of that right.
+</p>
+
+<h3>Annexure A — Product List and Profit Percentage</h3>
+<p>
+  The following <strong>{{ product_count }}</strong>
+  product{{ product_count|pluralize }} are covered by this Agreement:
+</p>
+
+<table class="grid">
+  <thead>
+    <tr><th style="width:8%;">Sr.</th><th>Product</th><th style="width:22%;">Profit Percentage</th></tr>
+  </thead>
+  <tbody>
+    {% for p in products %}
+    <tr>
+      <td class="center">{{ p.sr }}</td>
+      <td>{{ p.name }}</td>
+      <td class="center">{{ p.profit_percentage }} %</td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="3" class="center muted">No products attached.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>

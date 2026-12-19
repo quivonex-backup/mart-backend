@@ -1,0 +1,26 @@
+{
+  "agreement_number": "SAMPLE-MP-00000001",
+  "agreement_start_date": "01 January 2026",
+  "agreement_end_date": "31 December 2026",
+  "execution_date": "01 January 2026",
+  "partner_name": "[Sample Marketing Partner Name]",
+  "partner_address": "[Partner Address, City, State, PIN]",
+  "adhar_number": "XXXX-XXXX-XXXX",
+  "pan_number": "XXXXXXXXXX",
+  "company_commission_percentage": "05.00",
+  "profit_share_percentage": "10.00",
+  "selling_commission_percentage": "15.00",
+  "additional_points": "[Any additional agreed points go here.]",
+  "qnx_representative": "[QNX Mart Representative Name]",
+  "remarks": "[Remarks]",
+  "agreement_stage": "finalized",
+  "rejection_reason": "",
+  "partner_sign_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSsvnRUySOL_RkfSsuJwpuXk-EW-RsgzSFWEH1NB9TR9Ia_afoFQhzk_2v9&s=10",
+  "partner_stamp_url": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSsvnRUySOL_RkfSsuJwpuXk-EW-RsgzSFWEH1NB9TR9Ia_afoFQhzk_2v9&s=10",
+  "product_count": 3,
+  "products": [
+    { "sr": 1, "name": "Sample Product One",   "profit_percentage": "10.00" },
+    { "sr": 2, "name": "Sample Product Two",   "profit_percentage": "12.50" },
+    { "sr": 3, "name": "Sample Product Three", "profit_percentage": "08.00" }
+  ]
+}

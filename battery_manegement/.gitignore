@@ -1,0 +1,63 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+*.egg-info/
+build/
+dist/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ===== Virtual environments =====
+.venv/
+venv/
+env/
+ENV/
+
+# ===== Secrets / credentials (NEVER commit) =====
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+battery_manegement/battery_manegement/firebase/*.json
+**/firebase-service-account*.json
+**/*serviceAccount*.json
+
+# ===== Django =====
+db.sqlite3
+db.sqlite3-journal
+*.sqlite3
+staticfiles/
+static_root/
+*.log
+logs/
+local_settings.py
+
+# ===== User uploads (stored in S3 / local media; not source) =====
+battery_manegement/media/*
+!battery_manegement/media/.gitkeep
+
+# ===== Testing / coverage / tooling caches =====
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# ===== IDE / editor =====
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== Claude Code local files =====
+.claude/settings.local.json

@@ -1,0 +1,107 @@
+# QNX Mart B2B — PROJECT_MAIN.md
+
+> **Single source of truth.** Read this + `CHANGES.md` before any task; open source files only for the area you touch.
+> Update this file when architecture/behaviour changes (see "Maintenance rules" at the bottom).
+> Last full review: 2026-12-18 (read-only audit, no code changed). Findings: `AUDIT.md`.
+
+## 1. What this is
+Django 5.2 + Django REST Framework **JSON API backend** (no frontend in repo) for **QNX Mart B2B**, a multi-vendor marketplace:
+- **Companies** (battery/product makers) register (paid via Razorpay), list **Products**, get approved by admin, sign **agreements**.
+- **Buyers** browse/search/cart/order; **Shiprocket** handles shipping/returns/replacements.
+- **Marketing partners** refer companies/products and earn **commission** into wallets (credited after delivery).
+- Side verticals: **OLX-style "Bazaar"** classifieds (`olx`), **Real estate** listings + chatbot (`real_estate`), **Loans** enquiries, **Franchises**, **AI** (chatbot, PDF extraction, AI image generation, paid credits), **Businessman** cold-email CSV tool.
+- Integrations: Razorpay, Shiprocket, AWS S3, Firebase FCM, WATI WhatsApp, Gemini/OpenAI/Ollama, Cloudflare image AI, Google Maps, SMTP email, Redis.
+
+Size: ~57k lines Python, 22 apps, ~440 APIView classes. Mobile/web clients are separate (not here).
+
+## 2. Stack & run
+| Item | Value |
+|---|---|
+| Python/Django | Python 3.12 (Dockerfile), Django 5.2.11, DRF 3.16, simplejwt 5.5 |
+| DB | **MySQL** (`mysqlclient`); `db.sqlite3` is an empty leftover |
+| Cache/session | Redis via `django_redis` (`REDIS_URL`); sessions in cache |
+| Auth | JWT Bearer (`JWTAuthentication`), custom user `accounts.User` |
+| Files | AWS S3 via boto3 (helpers `*/s3_upload.py`); local `media/` for some uploads |
+| PDF | `agreement/pdf.py` (weasyprint/xhtml2pdf/reportlab), templates in `agreement/templates` |
+| Entry | `manage.py`, project pkg `battery_manegement/` (sic), root urls in `battery_manegement/urls.py` |
+
+Run (Windows PowerShell, from `battery_manegement/`): `..\.venv\Scripts\activate` → `python manage.py migrate` → `python manage.py runserver`. Needs MySQL + Redis running and `.env` filled (copy `.env.example`).
+Cron-style commands (must be scheduled externally): `python manage.py expire_products` (deactivate expired Products), `olx/commands/expire_bazaar_listings.py` (**not under `management/commands`, so `manage.py` cannot run it as-is** — see AUDIT).
+Docker: `Dockerfile` + `docker-compose.yml` exist but are inconsistent (compose runs on 16000, exposes 8000; no Redis service). Treat as unreliable.
+
+### Environment (`settings.py`, names only — never commit values)
+`DJANGO_ENV` (local|production; production enforces DEBUG off, strict hosts/CORS), `DJANGO_SECRET_KEY` (required), `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `CORS_*`, `CSRF_TRUSTED_ORIGINS`, `DB_*`, `EMAIL_*`, `GOOGLE_MAPS_API_KEY`, `FIELD_ENCRYPTION_KEY`, `AWS_*`, `OPENAI_API_KEY`, `JWT_ACCESS_TOKEN_MINUTES`(1440 default) / `JWT_REFRESH_TOKEN_DAYS`(7), `RAZORPAY_KEY_ID/SECRET`, `COMPANY_REGISTRATION_AMOUNT`, `SHIPROCKET_*` (+ `SHIPROCKET_WEBHOOK_TOKEN`), `REDIS_URL`, `FIREBASE_CREDENTIALS_PATH`, `WATI_API_URL/ACCESS_TOKEN`, `QNX_MART_GST_NUMBER`, `GEMINI_*`, `AI_IMAGE_PROVIDER`(gemini|cloudflare), `CLOUDFLARE_*`, `AI_IMAGE_USE_PRESIGNED_URLS`, `OLLAMA_*`.
+
+## 3. Cross-cutting conventions (how code is written here)
+- **Style:** function-light, class-based `APIView`s, almost all `post()` (even for list/read/delete — lists are `POST`). Soft-delete via `is_active`/`flag` booleans rather than real delete.
+- **No DRF default permission/throttle** in settings → a view with no `permission_classes` is **public**. Authorisation is per-view (`IsAuthenticated`) and, where present, hand-rolled role checks (`user.role.role_name`). See AUDIT C1.
+- **Response shape is inconsistent:** mixes `{status: True/"success", message}`, `{success, message}`, `{error}`. Match the style of the file you edit.
+- **Two identity systems:** `accounts.User` (customers, companies, partners, also staff via `role` FK) and `admin_profile.UserAdmin` (separate admin table with own password hash/OTP). Both use `RefreshToken.for_user`. See AUDIT C3.
+- **Roles:** `admin_profile.admin_Role` (`role_name`), linked from both user models.
+- **Files:** upload to S3, store key (`*_s3_key`), return URL/presigned URL. Each app has its own near-duplicate `s3_upload.py`.
+- **Emails:** inline HTML strings inside views; SMTP via Django `EmailMultiAlternatives`.
+- **Notifications:** FCM (`battery_manegement/firebase.py`, `send_fcm_notification`), WhatsApp via WATI (`*/whatsapp.py` in admin_profile, olx, payment, real_estate).
+- **Money:** Razorpay order → client pays → server verifies signature with `client.utility.verify_payment_signature` (admin_profile, AI, company, olx, payment, product views).
+- Large "god" view files: `shiprocket/views.py` (9.4k lines), `real_estate/views.py`, `product/views.py`, `olx/views.py` (4.3–4.7k each), `payment/views.py` (2.8k), `company/views.py` (2.2k). Contain big commented-out legacy blocks — ignore them.
+- Tests: effectively none (1 test fn in repo).
+
+## 4. App map (URL prefix → app → purpose → key models)
+| Prefix | App | Purpose | Key models |
+|---|---|---|---|
+| `accounts/` | accounts | Email-OTP registration, login (username or email), refresh, forgot/reset password, profile, delete account, Instagram reels, FCM token test | `User`, `EmailOTP`, `InstagramReel`, `FCMToken` |
+| `admin_profile/` | admin_profile | Roles CRUD, staff admin accounts+login+OTP, image uploads (banners), customer subscription plans/payments, nearby-places (Google), WhatsApp | `admin_Role`, `UserAdmin`, `OTP`, `UploadImage`, `CustomerSubscription*` |
+| `company/` | company | Company profile, registration payment (Razorpay), listing/counts, suppliers, soft delete/restore, Shiprocket pickup helper | `Company`, `CompanyImage`, `CompanyPayment`, `suppliers` |
+| `product/` | product | Categories/sub-cats/brands/units, product CRUD + admin approve/reject, **update-request approval flow**, variants, images/videos, search/history/favorites/recently viewed, referral links, **boosting plans** (paid) | `Product`, `ProductVariant`, `ProductUpdateRequest`, `ProductBoosting(Plan)`, `Category/SubCategory/Brand/Unit` |
+| `state/` | state | Geo hierarchy State→District→Taluka→Village + Shiprocket pincode service | `State/District/Taluka/Village` |
+| `offer/` | offer | Offers/discounts and auto-filter | `Offer` |
+| `enquiry/` | enquiry | Company/user enquiries, product enquiries (dispatch/deliver/complete lifecycle), **marketing-partner registration/approval**, bank details | `Enquiry`, `Uenquiry`, `ProductEnquiry`, `MarketingPartner`, `BankDetails` |
+| `cart/` | cart | Cart items | `CartItem` |
+| `branch/` | branch | Company branches | `Branch` |
+| `agreement/` | agreement | Company & marketing-partner agreements: generate PDF from HTML templates, sign/approve/terminate, S3 storage | `CompanyAgreement`, `AgreementProduct`, `MarketingPartnerAgreement` |
+| `seller/` | seller | Seller profiles | `Seller` |
+| `order/` | order | Addresses, orders, order items, Shiprocket order service | `Address`, `Order`, `OrderItem` |
+| `franchicies/` | Franchicies (sic) | Franchise plans/applications, referral links | `FranchisePlan`, `Franchise`, `FranchisePlanItem` |
+| `payment/` | payment | Razorpay for: payment settings, property subscription, customer subscription, bazaar communication plans; WhatsApp | `PaymentSetting`, `RazorpayPayment`, `*SubscriptionPlan/Payment`, `BazaarCommunicationPayment` |
+| `contact/` | contact | Contact-us form | `ContactUs` |
+| `shipping/` | shiprocket | **Biggest app.** Create shipments, label/manifest/pickup/track/cancel, returns, replacements, packing videos, packing-material enquiries, **Shiprocket webhook** (`shipping-status-callback/`, token header `x-api-key`) | `ShipOrder`, `Shipment`, `ReturnOrder`, `ReplaceOrder`, `PackingVideo`, `PackingMaterialEnquiry*` |
+| `olx/` | olx ("Bazaar") | Classifieds: categories/attributes, listings (paid plans, renewal, expiry), enquiries, **buyer-seller chat**, communication-credit subscriptions & usage with contact-info filtering | `BazaarListing`, `BazaarPlan/Pricing`, `BazaarPayment`, `BazaarChat(Message)`, `BazaarCommunication*` |
+| `real_estate/` | real_estate | Properties (flat types, floors, pricing slabs, media, docs), builders, amenities, enquiries, **chatbot/lead capture**, channel partners & property commission | `Property`, `Builder`, `ChatbotLead`, `ChatSession/Message`, `RealEstateChannelPartner`, `RealEstateCommissionTransaction`, `PropertyEnquiry` |
+| `loan/` | loan | Loan enquiry form | `LoanEnquiry` |
+| `AI/` | AI | (a) conversational assistant (intent → domain services Product/RealEstate/ReMart, memory, throttle 30/min), (b) admin analytics/settings, (c) **AI image generation** with credit plans (Razorpay), providers Gemini/Cloudflare, S3 storage + cleanup, (d) PDF→property extraction (`ai_engine`) | `AIConversation`, `AIMessage`, `AIChatSettings`, `AIImageGeneration*` |
+| `commission/` | commission | Wallets: company, platform, marketing partner; credited when order **DELIVERED** via webhook | `CompanyWallet`, `PlatformWallet`, `MarketingPartnerWallet` + `*Transaction` |
+| `businessman/` | businessman | CSV upload of leads + bulk email sending w/ tracking | `Businessman` |
+| `core/` | core | Only holds `expire_products` management command | — |
+
+Duplication to know about: `AI/llm/` and `AI/Documents/llm/` are identical copies (only `AI/llm` is imported by chat service). Several `s3_upload.py` copies. Duplicate class names inside a file (later definition wins): `UserAdminLoginAPIView` (admin_profile/views.py), `LatestApprovedProductAPIView` (product), `CompanyProductEnquiryListAPIView` (enquiry), `State/District/TalukaVillage*` views (state).
+
+## 5. Core business flows
+1. **Customer sign-up:** `accounts/send-otp` (email OTP, 5-min expiry in model) → `verify-otp` (marks `EmailOTP.is_verified`) → `register` (requires verified OTP; creates User; emails a welcome mail) → `login` (username or email; returns access+refresh; optional `fcm_token` saved).
+2. **Company onboarding:** create company (`company/…`) → Razorpay registration payment (`COMPANY_REGISTRATION_AMOUNT`, verify signature) → agreement (`agreement/…` PDF, admin approval sets `is_agreement_approved`) → can add products.
+3. **Product lifecycle:** company creates `Product` (status `pending`) → admin `ApproveProduct`/`Reject` (email to company) → active in catalog. Edits to approved products go through `ProductUpdateRequest` (pending → approve applies `updated_data`). Expiry command deactivates expired products. Optional paid **boosting**.
+4. **Order & shipping:** cart → address → `Order`(+items; COD or online) → Shiprocket `ShipOrder`/shipment (label, manifest, pickup, track) → Shiprocket webhook updates status → returns/replacements flows.
+5. **Commission:** on DELIVERED, `commission` credits company wallet (net), platform wallet (commission) and, if referred, marketing-partner wallet; wallet transactions are CREDIT/DEBIT ledgers; uses `select_for_update` in `transaction.atomic`.
+6. **Marketing partners:** register via enquiry flow → admin approves/rejects → agreement + bank details → referral links on products/properties/enquiries → commission.
+7. **Bazaar (OLX):** user posts `BazaarListing` (plan/payment, expiry, renewal) → buyers enquire/chat; paid communication credits gate contact reveal; `contact_info_filter` strips phone/email from chat when not entitled.
+8. **Real estate:** builders/properties (admin approve) → public listing → enquiries/chatbot leads → assigned to marketing partners/channel partners → commission transactions.
+9. **AI:** chat (`AI/services/chat.py`: greeting fast-path → regex domain detection → LLM intent → domain DB lookups → LLM answer, history summarised by `memory.py`); image generation consumes purchased credits (`AIImageGenerationCreditTransaction`).
+
+## 6. Where to look (fast navigation)
+- Settings/env: `battery_manegement/settings.py` · root routes: `battery_manegement/urls.py`
+- Add/modify an endpoint: `<app>/urls.py` → `<app>/views.py` (class) → `<app>/serializers.py` → `<app>/models.py`
+- Payment verification: grep `verify_payment_signature`
+- Shiprocket API client: `shiprocket/views.py` helpers, `order/services/shiprocket.py`, `company/shiprocket.py`, `state/services/shiprocket.py` (4 separate clients)
+- AI providers: `AI/llm/` (chat), `AI/ai_engine/providers/` (PDF extraction), `AI/image_generation/` (images)
+- Emails: inline in views; OTP mail in `accounts/utils.py`
+- Migrations: committed per app; some leftover `.pyc` names in `__pycache__` show deleted migrations (e.g. accounts `0014_delete_fcmtoken`) — **model/migration drift risk: run `makemigrations --check` before deploying.**
+
+## 7. Rules for working on this repo (agreed with owner)
+1. **Do not change implemented business logic** unless explicitly asked. Prefer additive, minimal, reversible edits; no drive-by refactors.
+2. Every change is logged in `CHANGES.md` (see below). Security fixes that alter behaviour (e.g. adding auth) require explicit owner sign-off first because clients may depend on current behaviour.
+3. Never print/commit secrets. `.env` is gitignored; `firebase/firebase-service-account.json` is **not** (AUDIT C4).
+
+## 8. Maintenance rules (the doc workflow)
+- `PROJECT_MAIN.md` (this): stable architecture. Update only the sections affected (new app/endpoint/model/flow/env var). Keep it factual; edit in place, don't append history.
+- `CHANGES.md`: **only the current/latest development iteration.** At the start of each new task, the previous contents are *replaced* (not appended). Long-term memory lives in git history and in this file.
+- `AUDIT.md`: living list of known issues; tick/remove items as they are fixed (note in CHANGES.md).
+- `CLAUDE.md`: tells the assistant to read just these files first.
+
