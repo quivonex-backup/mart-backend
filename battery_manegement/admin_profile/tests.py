@@ -119,3 +119,35 @@ class AdminCreateAccessTests(TestCase):
         User.objects.create_user(username="c", email="new@example.test", password="x-pass-123")
         self.assertEqual(self.post(boss).status_code, 409)
         self.assertEqual(UserAdmin.objects.count(), 0)
+
+
+class UserListAccessTests(TestCase):
+    """The two user-list endpoints expose every user's email and phone."""
+
+    URLS = ("/admin_profile/admins/", "/accounts/users/")
+
+    def setUp(self):
+        self.plain = User.objects.create_user(username="pl", email="pl@example.test", password="x-pass-123")
+        self.boss = User.objects.create_user(username="bs", email="bs@example.test", password="x-pass-123", is_staff=True)
+
+    def post(self, url, user=None):
+        client = APIClient()
+        if user is not None:
+            client.force_authenticate(user=user)
+        return client.post(url, {}, format="json")
+
+    def test_anonymous_and_non_admin_get_nothing(self):
+        for url in self.URLS:
+            anonymous = self.post(url)
+            self.assertIn(anonymous.status_code, (401, 403), url)
+            self.assertNotIn("pl@example.test", str(anonymous.data), url)
+            forbidden = self.post(url, self.plain)
+            self.assertEqual(forbidden.status_code, 403, url)
+            self.assertNotIn("bs@example.test", str(forbidden.data), url)
+
+    def test_admin_sees_the_users(self):
+        for url in self.URLS:
+            response = self.post(url, self.boss)
+            self.assertEqual(response.status_code, 200, url)
+            self.assertIn("pl@example.test", str(response.data), url)
+

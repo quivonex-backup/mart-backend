@@ -138,7 +138,9 @@ class UserAdminCreateAPIView(APIView):
 User = get_user_model()
 
 class UserListView(APIView):
-    permission_classes = []   # जर login required नसेल तर
+    # Lists every user's email and phone number: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         users = User.objects.all()

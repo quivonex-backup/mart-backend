@@ -99,6 +99,8 @@ Cancelling a paid PREPAID order does **not** refund automatically. Add a *Refund
 - Admins with a role other than `Admin` can still log in but are not treated as platform admins (they will get 403 on admin-only endpoints).
 - `POST /admin_profile/admin/create/` now needs `Authorization: Bearer <admin access token>` (401/403 otherwise; 409 if the email belongs to a customer). Send the token from the logged-in admin.
 
+- **User lists are admin-only:** `POST /accounts/users/` and `POST /admin_profile/admins/` now need an admin token (401/403 otherwise). Customer/company apps must not call them; use them only from the admin panel after admin login.
+
 ## 4. Things that did NOT change
 `multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
 

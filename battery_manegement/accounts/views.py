@@ -954,8 +954,14 @@ class ResetPasswordView(APIView):
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from admin_profile.permissions import IsPlatformAdmin
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 class UserListView(APIView):
+    # Lists every user's email, phone and companies: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         users = User.objects.all().order_by('-id')
         serializer = UserListSerializer(users, many=True)
