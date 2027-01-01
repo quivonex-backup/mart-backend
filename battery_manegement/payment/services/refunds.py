@@ -14,6 +14,19 @@ from shiprocket.models import ShipOrder
 logger = logging.getLogger(__name__)
 
 
+# CANCELLED: cancelled before delivery. RETURNED: goods came back after delivery.
+REFUNDABLE_STATUSES = ("CANCELLED", "RETURNED")
+
+
+def reverse_commission(order):
+    """Take back wallet commission once money has really gone back.
+
+    Nothing to reverse for orders that were never delivered (never credited).
+    """
+    from commission.services import reverse_commission_for_order
+    return reverse_commission_for_order(order, reason="refund")
+
+
 class RefundError(Exception):
     """A refund cannot be made; ``status_code`` is the HTTP code to return."""
 
@@ -42,8 +55,11 @@ def refund_order(order_id, requested_by, reason=""):
             raise RefundError("Order not found.", 404)
         if order.payment_method != "PREPAID" or not order.payment_status:
             raise RefundError("Only paid PREPAID orders can be refunded.")
-        if order.status != "CANCELLED":
-            raise RefundError("Cancel the order before refunding it.", 409)
+        if order.status not in REFUNDABLE_STATUSES:
+            raise RefundError(
+                "Only a cancelled or returned order can be refunded. "
+                "Cancel the order first.", 409,
+            )
 
         payment = (
             RazorpayPayment.objects.select_for_update()
@@ -104,6 +120,12 @@ def refund_order(order_id, requested_by, reason=""):
     refund.error_description = None
     refund.save(update_fields=["razorpay_refund_id", "status", "error_description", "updated_at"])
     mark_payment_refunded_if_complete(refund.payment_id)
+    if refund.status == "processed":
+        try:
+            reverse_commission(order)
+        except Exception:
+            # The refund is done; the refund.processed webhook retries this.
+            logger.exception("Commission reversal failed for order %s", order.order_number)
     return refund
 
 
@@ -135,4 +157,6 @@ def apply_refund_event(event, entity):
     refund.save(update_fields=["status", "error_description", "updated_at"])
     if event == "refund.processed":
         mark_payment_refunded_if_complete(refund.payment_id)
+        # Raises on failure so the webhook answers 500 and Razorpay retries.
+        reverse_commission(refund.order)
     return f"refund {refund.status}"

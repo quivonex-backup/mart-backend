@@ -3001,7 +3001,7 @@ class RazorpayRefundAPIView(APIView):
 
 
 class RazorpayRefundListAPIView(APIView):
-    """Admin list of refunds and of cancelled paid orders still awaiting one."""
+    """Admin list of refunds and of cancelled/returned paid orders awaiting one."""
 
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
@@ -3019,7 +3019,7 @@ class RazorpayRefundListAPIView(APIView):
             refunds = refunds.filter(status=wanted)
 
         awaiting = (
-            ShipOrder.objects.filter(payment_method="PREPAID", payment_status=True, status="CANCELLED")
+            ShipOrder.objects.filter(payment_method="PREPAID", payment_status=True, status__in=("CANCELLED", "RETURNED"))
             .exclude(razorpay_refunds__status__in=("pending", "processed"))
             .order_by("-id")
         )

@@ -271,3 +271,40 @@ class RazorpayRefundTests(TestCase):
         self.assertEqual(len(data["awaiting_refund"]), 2)
         self.assertEqual(data["refunds"], [])
 
+    @patch("payment.services.refunds._razorpay_client")
+    def test_refund_of_returned_order_takes_back_commission_once(self, client):
+        from commission.models import CompanyWallet, WalletTransaction
+        wallet = CompanyWallet.objects.create(company=self.orders[0].company, balance=Decimal("100.00"))
+        WalletTransaction.objects.create(wallet=wallet, order=self.orders[0], transaction_type="CREDIT",
+                                         amount=Decimal("45.00"))
+        ShipOrder.objects.filter(pk=self.orders[0].pk).update(status="RETURNED")
+        client.return_value.payment.refund.return_value = {"id": "rfnd_c", "status": "processed"}
+
+        self.assertEqual(self.refund(self.orders[0]).status_code, 201)
+
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, Decimal("55.00"))
+        self.assertEqual(WalletTransaction.objects.filter(order=self.orders[0], transaction_type="DEBIT").count(), 1)
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_commission_is_kept_while_refund_is_only_pending_then_reversed_on_webhook(self, client):
+        from commission.models import CompanyWallet, WalletTransaction
+        wallet = CompanyWallet.objects.create(company=self.orders[0].company, balance=Decimal("100.00"))
+        WalletTransaction.objects.create(wallet=wallet, order=self.orders[0], transaction_type="CREDIT",
+                                         amount=Decimal("45.00"))
+        ShipOrder.objects.filter(pk=self.orders[0].pk).update(status="RETURNED")
+        client.return_value.payment.refund.return_value = {"id": "rfnd_p", "status": "pending"}
+        self.refund(self.orders[0])
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, Decimal("100.00"))
+
+        with override_settings(RAZORPAY_WEBHOOK_SECRET=SECRET):
+            body = json.dumps({"event": "refund.processed", "payload": {"refund": {"entity": {"id": "rfnd_p"}}}}).encode()
+            sig = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+            request = self.factory.generic("POST", "/payment/razorpay/webhook/", body,
+                                           content_type="application/json", HTTP_X_RAZORPAY_SIGNATURE=sig)
+            self.assertEqual(RazorpayWebhookAPIView.as_view()(request).status_code, 200)
+
+        wallet.refresh_from_db()
+        self.assertEqual(wallet.balance, Decimal("55.00"))
+

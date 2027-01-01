@@ -110,3 +110,66 @@ class DeliveryCommissionTests(TestCase):
 
         self.assertEqual(response.data["qnx_mart_gross_commission"], "10.00")
         self.assertEqual(response.data["company_amount"], "130.00")
+
+
+class CommissionReversalTests(TestCase):
+    def setUp(self):
+        from commission.models import PlatformWalletTransaction, WalletTransaction
+        self.WalletTransaction, self.PlatformWalletTransaction = WalletTransaction, PlatformWalletTransaction
+        buyer = User.objects.create_user(username="rv", email="rv@example.test", password="x-pass-123")
+        address = Address.objects.create(
+            user=buyer, full_name="B", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(name="RV Co", pincode="400001", pickup_location="p")
+        product = Product.objects.create(company=self.company, name="P", price=Decimal("100"),
+                                         final_price=Decimal("100"), is_active=True)
+        self.order = ShipOrder.objects.create(
+            order_number="QNXRV1", user=buyer, company=self.company, product=product, address=address,
+            quantity=1, payment_method="PREPAID", payment_status=True, status="RETURNED",
+            subtotal=Decimal("100"), total_amount=Decimal("100"),
+        )
+        self.company_wallet = CompanyWallet.objects.create(company=self.company, balance=Decimal("500.00"))
+        self.platform_wallet = PlatformWallet.objects.create(balance=Decimal("40.00"))
+        WalletTransaction.objects.create(wallet=self.company_wallet, order=self.order, product=product,
+                                         transaction_type="CREDIT", amount=Decimal("90.00"),
+                                         commission_percentage=Decimal("10.00"), sale_amount=Decimal("100.00"))
+        PlatformWalletTransaction.objects.create(wallet=self.platform_wallet, order=self.order, product=product,
+                                                 transaction_type="CREDIT", amount=Decimal("10.00"),
+                                                 commission_percentage=Decimal("10.00"), sale_amount=Decimal("100.00"))
+
+    def test_reversal_debits_exactly_what_was_credited_and_only_once(self):
+        from commission.services import reverse_commission_for_order
+
+        first = reverse_commission_for_order(self.order)
+        second = reverse_commission_for_order(self.order)
+
+        self.company_wallet.refresh_from_db()
+        self.platform_wallet.refresh_from_db()
+        self.assertEqual(first["company"], Decimal("90.00"))
+        self.assertEqual(first["platform"], Decimal("10.00"))
+        self.assertEqual(second["company"] + second["platform"], Decimal("0.00"))
+        self.assertEqual(self.company_wallet.balance, Decimal("410.00"))
+        self.assertEqual(self.platform_wallet.balance, Decimal("30.00"))
+        self.assertEqual(self.WalletTransaction.objects.filter(order=self.order, transaction_type="DEBIT").count(), 1)
+
+    def test_order_that_was_never_credited_changes_nothing(self):
+        from commission.services import reverse_commission_for_order
+        self.WalletTransaction.objects.all().delete()
+        self.PlatformWalletTransaction.objects.all().delete()
+
+        result = reverse_commission_for_order(self.order)
+
+        self.company_wallet.refresh_from_db()
+        self.assertEqual(sum(result.values()), Decimal("0.00"))
+        self.assertEqual(self.company_wallet.balance, Decimal("500.00"))
+
+    def test_balance_may_go_negative_when_already_paid_out(self):
+        from commission.services import reverse_commission_for_order
+        CompanyWallet.objects.filter(pk=self.company_wallet.pk).update(balance=Decimal("20.00"))
+
+        reverse_commission_for_order(self.order)
+
+        self.company_wallet.refresh_from_db()
+        self.assertEqual(self.company_wallet.balance, Decimal("-70.00"))
+
