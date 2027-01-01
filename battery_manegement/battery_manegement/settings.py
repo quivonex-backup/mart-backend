@@ -73,7 +73,7 @@ DEBUG = env_bool(
 
 ALLOWED_HOSTS = env_list(
     "DJANGO_ALLOWED_HOSTS",
-    "localhost,127.0.0.1"
+    "localhost,127.0.0.1,satiable-marsupial-washbasin.ngrok-free.dev"
 )
 
 CORS_ALLOW_ALL_ORIGINS = env_bool(
@@ -86,7 +86,8 @@ CORS_ALLOWED_ORIGINS = env_list(
 )
 
 CSRF_TRUSTED_ORIGINS = env_list(
-    "CSRF_TRUSTED_ORIGINS"
+    "CSRF_TRUSTED_ORIGINS",
+    'https://satiable-marsupial-washbasin.ngrok-free.dev'
 )
 
 

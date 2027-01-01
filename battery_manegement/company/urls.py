@@ -2,11 +2,12 @@
 
 from django.urls import path
 
-from .views import CompanyCreateAPIView, CompanyListAPIView, CompanyProductListView, CompanyRetrieveAPIView, CompanyStockAPIView, CompanyUpdateAPIView, CompanyallListAPIView, CompanycountListAPIView, CompanynameListAPIView, CreateCompanyPaymentOrderAPIView, FirstFiveCompaniesAPIView, LowStockProductsAPIView, OwnerNameListView, PaidCompanyCountAPIView, RestoreCompanyAPIView, SoftDeleteCompanyAPIView, SupplierDeleteAPIView, SupplierListAPIView, SupplierUpdateAPIView, UnpaidCompanyPendingAmountAPIView, UserCompanycountListAPIView, VerifyCompanyPaymentAPIView,SupplierCreateAPIView
+from .views import CompanyCreateAPIView, CompanyListAPIView, CompanyProductListView, CompanyRetrieveAPIView, CompanyStockAPIView, CompanyUpdateAPIView, CompanyallListAPIView, CompanycountListAPIView, CompanynameListAPIView, CreateCompanyPaymentOrderAPIView, FirstFiveCompaniesAPIView, LowStockProductsAPIView, OwnerNameListView, PaidCompanyCountAPIView, RestoreCompanyAPIView, SoftDeleteCompanyAPIView, SupplierDeleteAPIView, SupplierListAPIView, SupplierUpdateAPIView, UnpaidCompanyPendingAmountAPIView, UserCompanycountListAPIView, VerifyCompanyPaymentAPIView,SupplierCreateAPIView, ValidateCompanyPickupAPIView
 
 urlpatterns = [
     
     path('company/create/', CompanyCreateAPIView.as_view(), name='company-create'),
+    path('pickup/validate/', ValidateCompanyPickupAPIView.as_view(), name='company-pickup-validate'),
     path('create-company-payment-order/',CreateCompanyPaymentOrderAPIView.as_view(),name='create-company-payment-order'),
     path('verify-payment/', VerifyCompanyPaymentAPIView.as_view(), name='verify-payment'),
     path('company/update/', CompanyUpdateAPIView.as_view(), name='company-update'),

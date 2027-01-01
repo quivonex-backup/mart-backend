@@ -33,9 +33,9 @@ class PaymentSetting(models.Model):
             f"- ₹{self.amount}"
         )
 
-    
-        
-        
+
+
+
 class RazorpayPayment(models.Model):
 
     PAYMENT_STATUS_CHOICES = (
@@ -47,6 +47,10 @@ class RazorpayPayment(models.Model):
     )
 
     order = models.OneToOneField("shiprocket.ShipOrder",on_delete=models.CASCADE,related_name="razorpay_payment")
+    checkout = models.OneToOneField(
+        "shiprocket.ShipCheckout", on_delete=models.PROTECT,
+        related_name="razorpay_payment", null=True, blank=True
+    )
     razorpay_order_id = models.CharField(max_length=255,unique=True,null=True,blank=True)
     razorpay_payment_id = models.CharField(max_length=255,null=True,blank=True)
     razorpay_signature = models.CharField(max_length=500,null=True,blank=True)
@@ -60,9 +64,9 @@ class RazorpayPayment(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return f"{self.order.order_number} - {self.status}"        
-    
-    
+        return f"{self.order.order_number} - {self.status}"
+
+
 class PropertySubscriptionPlan(models.Model):
     name = models.CharField(max_length=100)
     days = models.PositiveIntegerField()
@@ -75,9 +79,9 @@ class PropertySubscriptionPlan(models.Model):
         db_table = "property_subscription_plans"
 
     def __str__(self):
-        return f"{self.name} - {self.days} Days - ₹{self.price}"    
-    
-    
+        return f"{self.name} - {self.days} Days - ₹{self.price}"
+
+
 class PropertySubscriptionPayment(models.Model):
 
     STATUS_CHOICES = [("created", "Created"),("paid", "Paid"),("failed", "Failed"),]
@@ -91,14 +95,14 @@ class PropertySubscriptionPayment(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     paid_at = models.DateTimeField(blank=True,null=True)
     class Meta:
-        db_table = "property_subscription_payments"    
-        
-        
-        
-        
-        
-        
-        
+        db_table = "property_subscription_payments"
+
+
+
+
+
+
+
 class CustomerSubscriptionPlan(models.Model):
     name = models.CharField(max_length=100)
     price = models.DecimalField(max_digits=10,decimal_places=2)
@@ -109,9 +113,9 @@ class CustomerSubscriptionPlan(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return self.name        
-    
-    
+        return self.name
+
+
 class CustomerSubscription(models.Model):
 
     user = models.ForeignKey(User,on_delete=models.CASCADE,related_name="customer_subscriptions")
@@ -135,9 +139,9 @@ class CustomerSubscription(models.Model):
         return max(
             self.enquiry_limit - self.enquiry_used,
             0
-        )    
-        
-        
+        )
+
+
 class CustomerSubscriptionPayment(models.Model):
 
     STATUS_CHOICES = (
@@ -157,9 +161,9 @@ class CustomerSubscriptionPayment(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return f"{self.user} - {self.razorpay_order_id}"        
-    
-    
+        return f"{self.user} - {self.razorpay_order_id}"
+
+
 from olx.models import (
     BazaarCommunicationPlan,
     BazaarCommunicationSubscription,
@@ -207,4 +211,4 @@ class BazaarCommunicationPayment(models.Model):
         return (
             f"Communication Payment #{self.pk} - "
             f"{self.currency} {self.amount} - {self.status}"
-        )    
+        )

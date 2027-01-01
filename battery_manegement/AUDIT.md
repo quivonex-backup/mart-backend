@@ -1,4 +1,12 @@
-# AUDIT.md — Code audit (2026-12-18)
+# AUDIT.md — Code audit (reviewed 2026-12-19)
+
+## Latest verification (2026-12-19)
+
+- Git working tree is clean; `git diff --check` and a source/doc merge-marker scan found no unresolved textual conflicts.
+- Python compilation and `manage.py check` pass.
+- `manage.py makemigrations --check --dry-run` reports no model changes, but could not check migration history because MySQL on localhost was unreachable. Database-backed tests and migrations were not run.
+- The critical webhook, image cleanup, property update, and user-list permission findings below were rechecked in source. Payment and end-to-end business flows still need runtime review.
+- Existing `.gitignore` already excludes the Firebase service-account JSON and local `.env`; C4 below is narrowed to the repository-root gap and credential hygiene.
 
 Scope: static review of structure, settings, auth/permissions, payments/webhooks, grep-based pattern scans across all 22 apps. **No code was changed.** Not every 57k lines was read line-by-line; items marked *(verified)* were read in source, *(scan)* come from grep/AST counts and should be spot-checked before fixing.
 Fix status legend: `[ ]` open · `[x]` fixed (see CHANGES.md) · `[~]` needs owner decision (behaviour change).
@@ -9,7 +17,7 @@ Fix status legend: `[ ]` open · `[x]` fixed (see CHANGES.md) · `[~]` needs own
   *Fix approach (needs sign-off):* introduce a small `IsAdminRole`/`HasRole(...)` permission, apply per view, starting with write/admin endpoints; keep public read endpoints public deliberately. Do it app-by-app with the front-end team since clients may call these without a token today.
 - [~] **C2. Unauthenticated destructive/ops endpoints.** *(verified)* `AI.AIImageGenerationCleanupExecuteAPIView` (`AllowAny`, `authentication_classes=[]`) — deletes S3 images/records for anyone who can POST; its Preview twin leaks keys/URLs. `accounts.TestFCMNotificationAPIView` (`AllowAny`) lets anyone push a notification to any `user_id`. `real_estate.PropertyUpdateAPIView` is `AllowAny` and updates any property by id. `commission.ShiprocketDeliveryWebhookAPIView` is `AllowAny` with **no token check** (code comment says to replace) and **credits wallets** for any posted `order_number` whose order is DELIVERED. It is idempotent (row lock + existing-credit checks *(verified)*), so the risk is unauthorised triggering/timing, not double-credit. (The other webhook `shiprocket.ShiprocketWebhookAPIView` correctly uses `compare_digest` on `x-api-key`; reuse that.)
 - [~] **C3. Admin JWTs are issued for a different table than the one JWTAuthentication reads.** *(verified)* `admin_profile.UserAdmin` is a plain model, but login uses `RefreshToken.for_user(user)`; `JWTAuthentication` resolves `user_id` against `AUTH_USER_MODEL` (`accounts.User`). An admin token with id N therefore authenticates as `accounts.User` with id N (privilege confusion / broken admin auth). Needs a decision: unify admin into `accounts.User(role=…)` or add a custom authentication class for `UserAdmin`.
-- [ ] **C4. Secrets handling.** `firebase/firebase-service-account.json` (Google service-account private key) is **not gitignored** (only `.env` is) and the repo has no commits yet — add to `.gitignore` before the first commit; rotate that key if it was ever shared. `.env` contains live-looking third-party credentials; confirm they are not reused in prod/shared. `docker-compose.yml` hard-codes DB passwords (dev defaults — change if ever deployed). Also the git root is the parent folder while `.gitignore` sits in `battery_manegement/`; `.venv/` is untracked at root with no ignore rule → add a root `.gitignore`.
+- [ ] **C4. Secrets handling.** `battery_manegement/.gitignore` already excludes local `.env` and Firebase service-account JSON, and neither is tracked. The Git root is the parent folder, so its `.venv/` has no root ignore rule; add a root `.gitignore` before adding files at the root. Review whether credentials in local `.env` were shared or reused elsewhere. `docker-compose.yml` contains hard-coded development DB passwords; replace them before deployment.
 - [~] **C5. Plaintext password emailed on registration.** *(verified)* `accounts.RegisterUserView` puts the raw password into the welcome email (text + HTML). Remove the password line (low-risk, recommended).
 
 ## HIGH

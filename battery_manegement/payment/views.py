@@ -17,8 +17,9 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.permissions import IsAuthenticated
 from .whatsapp import send_property_subscription_success_message, send_customer_subscription_success_message, send_bazaar_communication_subscription_message
 # Models
-from shiprocket.models import (ShipOrder,ShipOrderItem,Shipment,)
+from shiprocket.models import (ShipOrder,ShipOrderItem,Shipment,ShipCheckout,)
 from state.services.shiprocket import ShiprocketService
+from state.services.shipping_package import calculate_package_dimensions
 
 client = razorpay.Client(
     auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET)
@@ -152,7 +153,7 @@ class CreatePaymentSettingAPIView(APIView):
             },
             status=status.HTTP_201_CREATED
         )
-        
+
 class UpdateCompanyRegistrationAmountAPIView(APIView):
 
     def post(self, request):
@@ -250,15 +251,15 @@ class UpdateCompanyRegistrationAmountAPIView(APIView):
             },
             status=status.HTTP_200_OK
         )
-                
 
-    
-        
-        
-        
-        
-        
-        
+
+
+
+
+
+
+
+
 import razorpay
 
 from django.conf import settings
@@ -277,30 +278,47 @@ class CreateRazorpayOrderAPIView(APIView):
 
     def post(self, request):
 
+        checkout_id = request.data.get("checkout_id")
         ship_order_id = request.data.get("ship_order_id")
 
-        if not ship_order_id:
+        if checkout_id:
+            try:
+                checkout = ShipCheckout.objects.prefetch_related("orders").get(
+                    id=checkout_id, user=request.user, payment_method="PREPAID"
+                )
+            except ShipCheckout.DoesNotExist:
+                return Response({"success": False, "message": "Prepaid checkout not found."}, status=status.HTTP_404_NOT_FOUND)
+            ship_order = checkout.orders.order_by("id").first()
+            if ship_order is None:
+                return Response({"success": False, "message": "Checkout has no orders."}, status=status.HTTP_400_BAD_REQUEST)
+            amount = checkout.total_amount
+            try:
+                payment = checkout.razorpay_payment
+            except RazorpayPayment.DoesNotExist:
+                payment = None
+        else:
+            checkout = None
+            if not ship_order_id:
+                return Response({"success": False, "message": "checkout_id or ship_order_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not checkout and not ship_order_id:
             return Response({
                 "success": False,
                 "message": "ship_order_id is required."
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        # Get ShipOrder
-        try:
-            ship_order = ShipOrder.objects.get(
-                id=ship_order_id
-            )
-        except ShipOrder.DoesNotExist:
-            return Response({
-                "success": False,
-                "message": "ShipOrder not found."
-            }, status=status.HTTP_404_NOT_FOUND)
+        if not checkout:
+            try:
+                ship_order = ShipOrder.objects.get(id=ship_order_id, user=request.user)
+            except ShipOrder.DoesNotExist:
+                return Response({"success": False, "message": "ShipOrder not found."}, status=status.HTTP_404_NOT_FOUND)
 
         # Check existing Razorpay payment
-        try:
-            payment = ship_order.razorpay_payment
-        except RazorpayPayment.DoesNotExist:
-            payment = None
+        if not checkout:
+            try:
+                payment = ship_order.razorpay_payment
+            except RazorpayPayment.DoesNotExist:
+                payment = None
 
         # Already successful
         if payment and payment.status == "success":
@@ -315,7 +333,8 @@ class CreateRazorpayOrderAPIView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         # Amount
-        amount = ship_order.total_amount
+        if not checkout:
+            amount = ship_order.total_amount
 
         if not amount or amount <= 0:
             return Response({
@@ -340,16 +359,18 @@ class CreateRazorpayOrderAPIView(APIView):
         razorpay_order = client.order.create({
             "amount": amount_in_paise,
             "currency": "INR",
-            "receipt": str(ship_order.order_number),
+            "receipt": str(checkout.checkout_number if checkout else ship_order.order_number),
             "notes": {
                 "ship_order_id": str(ship_order.id),
                 "order_number": str(ship_order.order_number),
+                **({"checkout_id": str(checkout.id), "checkout_number": checkout.checkout_number} if checkout else {}),
             }
         })
 
         # Create / update local payment record
         if payment:
 
+            payment.checkout = checkout
             payment.razorpay_order_id = razorpay_order["id"]
             payment.amount = amount
             payment.currency = "INR"
@@ -362,6 +383,7 @@ class CreateRazorpayOrderAPIView(APIView):
 
             payment = RazorpayPayment.objects.create(
                 order=ship_order,
+                checkout=checkout,
                 razorpay_order_id=razorpay_order["id"],
                 amount=amount,
                 currency="INR",
@@ -374,6 +396,7 @@ class CreateRazorpayOrderAPIView(APIView):
             "data": {
                 "ship_order_id": ship_order.id,
                 "order_number": ship_order.order_number,
+                "checkout_id": checkout.id if checkout else None,
 
                 "razorpay_order_id": razorpay_order["id"],
 
@@ -388,8 +411,8 @@ class CreateRazorpayOrderAPIView(APIView):
                 "status": payment.status
             }
         }, status=status.HTTP_201_CREATED)
-        
-        
+
+
 # class VerifyRazorpayPaymentAPIView(APIView):
 
 #     permission_classes = [IsAuthenticated]
@@ -505,13 +528,16 @@ class CreateRazorpayOrderAPIView(APIView):
 #                 "payment_method": payment.payment_method,
 #                 "status": payment.status
 #             }
-#         }, status=status.HTTP_200_OK)        
+#         }, status=status.HTTP_200_OK)
 # Logger
 logger = logging.getLogger(__name__)
 
-def create_shiprocket_for_paid_order(ship_order):
+def create_shiprocket_for_paid_order(ship_order, require_payment=True):
     """
-    Call only after successful verified payment.
+    Create or reconcile a Shiprocket shipment for a company order.
+
+    Payment is required by default. The checkout preflight may explicitly
+    disable that guard before creating a Razorpay order.
 
     Uses database locking to prevent concurrent duplicate
     Shiprocket creation through this application.
@@ -528,17 +554,36 @@ def create_shiprocket_for_paid_order(ship_order):
             .get(pk=ship_order.pk)
         )
 
-        if order.payment_method != "PREPAID":
-            raise ValueError("Not a PREPAID order.")
-
-        if not order.payment_status:
+        if require_payment and order.payment_method == "PREPAID" and not order.payment_status:
             raise ValueError("Payment not completed.")
+        if require_payment and not order.admin_confirmed:
+            raise ValueError("Order is awaiting admin confirmation.")
 
         shipment = (
             Shipment.objects
             .filter(order=order)
             .first()
         )
+        retry_cancelled_shipment = False
+
+        # A prior unpaid preflight may have cancelled its reservation after a
+        # sibling company order failed. Reset this local row so retry can
+        # create a fresh Shiprocket order for the same child order.
+        if shipment and shipment.status == "ORDER_CANCELLED" and not order.payment_status:
+            shipment.shiprocket_order_id = None
+            shipment.shipment_id = None
+            shipment.awb_code = ""
+            shipment.courier_company = ""
+            shipment.tracking_url = ""
+            shipment.label_url = ""
+            shipment.pickup_request_id = ""
+            shipment.pickup_status = "Pending"
+            shipment.tracking_data = None
+            shipment.status = "Pending"
+            shipment.save()
+            order.status = "PENDING"
+            order.save(update_fields=["status", "updated_at"])
+            retry_cancelled_shipment = True
 
         # Existing Shiprocket order must never be recreated.
         if shipment and shipment.shipment_id:
@@ -557,7 +602,7 @@ def create_shiprocket_for_paid_order(ship_order):
 
             # A previous incomplete attempt may require
             # reconciliation before another external call.
-            if shipment:
+            if shipment and not retry_cancelled_shipment:
                 raise ValueError(
                     "Incomplete shipment record. "
                     "Reconcile with Shiprocket first."
@@ -567,25 +612,17 @@ def create_shiprocket_for_paid_order(ship_order):
             address = order.address
             company = order.company
 
-            def dimension(value):
-                return float(str(value or 0).split()[0])
-
-            weight = dimension(product.weight)
-            length = dimension(product.length)
-            breadth = dimension(product.width)
-            height = dimension(product.height)
-
-            if min(weight, length, breadth, height) <= 0:
-                raise ValueError(
-                    "Invalid product weight or dimensions."
-                )
-
             order_items = []
 
             # Use stored checkout prices, not current prices.
-            for item in ShipOrderItem.objects.filter(
-                order=order
-            ).select_related("product"):
+            saved_items = list(
+                ShipOrderItem.objects.filter(order=order).select_related("product")
+            )
+            package = calculate_package_dimensions(
+                (item.product, item.quantity) for item in saved_items
+            )
+
+            for item in saved_items:
 
                 order_items.append({
                     "name": item.product.name,
@@ -599,6 +636,8 @@ def create_shiprocket_for_paid_order(ship_order):
 
             if not order_items:
                 raise ValueError("Order items not found.")
+            if min(package.values()) <= 0:
+                raise ValueError("Invalid item package dimensions or weight.")
 
             payload = {
                 "order_id": order.order_number,
@@ -624,14 +663,16 @@ def create_shiprocket_for_paid_order(ship_order):
 
                 "order_items": order_items,
 
-                "payment_method": "PREPAID",
+                "payment_method": "COD" if order.payment_method == "COD" else "PREPAID",
                 "sub_total": str(order.subtotal),
 
-                "length": length,
-                "breadth": breadth,
-                "height": height,
-                "weight": weight,
+                "length": package["length"],
+                "breadth": package["breadth"],
+                "height": package["height"],
+                "weight": package["weight"],
             }
+            if order.payment_method == "COD":
+                payload["cod_amount"] = str(order.total_amount)
 
             # Note: Shiprocket order creation is an external
             # side effect. An ambiguous API timeout must be
@@ -647,17 +688,26 @@ def create_shiprocket_for_paid_order(ship_order):
                     "Reconcile order before retrying."
                 )
 
-            shipment = Shipment.objects.create(
-                order=order,
-                shiprocket_order_id=str(
-                    response.get("order_id") or ""
-                ),
-                shipment_id=str(response["shipment_id"]),
-                awb_code=response.get("awb_code") or "",
-                courier_company=order.courier_name or "",
-                shipping_charge=order.shipping_charge,
-                status="NEW",
-            )
+            if shipment:
+                shipment.shiprocket_order_id = str(response.get("order_id") or "")
+                shipment.shipment_id = str(response["shipment_id"])
+                shipment.awb_code = response.get("awb_code") or ""
+                shipment.courier_company = order.courier_name or ""
+                shipment.shipping_charge = order.shipping_charge
+                shipment.status = "NEW"
+                shipment.save()
+            else:
+                shipment = Shipment.objects.create(
+                    order=order,
+                    shiprocket_order_id=str(
+                        response.get("order_id") or ""
+                    ),
+                    shipment_id=str(response["shipment_id"]),
+                    awb_code=response.get("awb_code") or "",
+                    courier_company=order.courier_name or "",
+                    shipping_charge=order.shipping_charge,
+                    status="NEW",
+                )
 
             order.status = "CONFIRMED"
             order.save(
@@ -683,12 +733,19 @@ def create_shiprocket_for_paid_order(ship_order):
         if str(
             awb_response.get("awb_assign_status")
         ) != "1":
+            awb_error_data = awb_response.get("response") or {}
+            if isinstance(awb_error_data, dict):
+                awb_error_data = awb_error_data.get("data", awb_error_data)
+            if not isinstance(awb_error_data, dict):
+                awb_error_data = {}
             return {
                 "success": False,
                 "message": "AWB assignment not confirmed.",
+                "reason": awb_error_data.get("awb_assign_error") or awb_response.get("message"),
                 "shipment_id": shipment.shipment_id,
                 "awb_code": "",
                 "stage": "AWB_ASSIGN_FAILED",
+                "shiprocket_response": awb_response,
             }
 
         awb_data = awb_response.get("response") or {}
@@ -757,13 +814,14 @@ class VerifyRazorpayPaymentAPIView(APIView):
 
     def post(self, request):
 
+        checkout_id = request.data.get("checkout_id")
         ship_order_id = request.data.get("ship_order_id")
         razorpay_order_id = request.data.get("razorpay_order_id")
         razorpay_payment_id = request.data.get("razorpay_payment_id")
         razorpay_signature = request.data.get("razorpay_signature")
 
         if not all([
-            ship_order_id,
+            (checkout_id or ship_order_id),
             razorpay_order_id,
             razorpay_payment_id,
             razorpay_signature
@@ -773,16 +831,21 @@ class VerifyRazorpayPaymentAPIView(APIView):
                 "message": "All payment fields are required."
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            ship_order = ShipOrder.objects.get(
-                id=ship_order_id,
-                user=request.user,
-            )
-        except ShipOrder.DoesNotExist:
-            return Response({
-                "success": False,
-                "message": "Order not found."
-            }, status=status.HTTP_404_NOT_FOUND)
+        checkout = None
+        if checkout_id:
+            try:
+                checkout = ShipCheckout.objects.get(id=checkout_id, user=request.user, payment_method="PREPAID")
+                ship_order = checkout.orders.order_by("id").first()
+                if not ship_order:
+                    raise ShipOrder.DoesNotExist
+            except (ShipCheckout.DoesNotExist, ShipOrder.DoesNotExist):
+                return Response({"success": False, "message": "Checkout not found."}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            try:
+                ship_order = ShipOrder.objects.get(id=ship_order_id, user=request.user)
+            except ShipOrder.DoesNotExist:
+                return Response({"success": False, "message": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+            checkout = ship_order.checkout
 
         if ship_order.payment_method != "PREPAID":
             return Response({
@@ -791,9 +854,8 @@ class VerifyRazorpayPaymentAPIView(APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            payment = RazorpayPayment.objects.get(
-                order=ship_order
-            )
+            payment = (RazorpayPayment.objects.get(checkout=checkout)
+                       if checkout else RazorpayPayment.objects.get(order=ship_order))
         except RazorpayPayment.DoesNotExist:
             return Response({
                 "success": False,
@@ -873,7 +935,7 @@ class VerifyRazorpayPaymentAPIView(APIView):
 
         expected_amount = int(
             (
-                Decimal(str(ship_order.total_amount))
+                Decimal(str(payment.amount))
                 * Decimal("100")
             ).quantize(
                 Decimal("1"),
@@ -890,9 +952,7 @@ class VerifyRazorpayPaymentAPIView(APIView):
         # STEP 4: Save successful payment
         with transaction.atomic():
 
-            locked_order = ShipOrder.objects.select_for_update().get(
-                pk=ship_order.pk
-            )
+            locked_order = ShipOrder.objects.select_for_update().get(pk=ship_order.pk)
 
             locked_payment = RazorpayPayment.objects.select_for_update().get(
                 pk=payment.pk
@@ -918,19 +978,24 @@ class VerifyRazorpayPaymentAPIView(APIView):
             locked_payment.error_description = None
             locked_payment.save()
 
-            locked_order.payment_status = True
-            locked_order.save(
-                update_fields=[
-                    "payment_status",
-                    "updated_at"
-                ]
-            )
+            if checkout:
+                locked_checkout = ShipCheckout.objects.select_for_update().get(pk=checkout.pk)
+                locked_checkout.payment_status = True
+                locked_checkout.save(update_fields=["payment_status"])
+                checkout.orders.select_for_update().update(payment_status=True)
+            else:
+                locked_order.payment_status = True
+                locked_order.save(update_fields=["payment_status", "updated_at"])
 
-        # STEP 5: Shiprocket only after verified payment
+        # Shipment creation is a separate admin-confirmation step.
         try:
-            shipping_result = create_shiprocket_for_paid_order(
-                ship_order
-            )
+            orders_to_ship = list(checkout.orders.all()) if checkout else [ship_order]
+            shipping_results = [{
+                "order_number": child.order_number,
+                "success": False,
+                "stage": "AWAITING_ADMIN_CONFIRMATION",
+                "message": "Payment verified. Awaiting admin order confirmation before Shiprocket processing.",
+            } for child in orders_to_ship]
         except Exception:
             logger.exception(
                 "Shipping failed for paid order %s",
@@ -944,8 +1009,8 @@ class VerifyRazorpayPaymentAPIView(APIView):
                     "Shipping requires reconciliation."
                 ),
                 "data": {
+                    "checkout_id": checkout.id if checkout else None,
                     "ship_order_id": ship_order.id,
-                    "order_number": ship_order.order_number,
                     "payment_status": True,
                     "shipping_status": "RECONCILIATION_REQUIRED"
                 }
@@ -957,9 +1022,7 @@ class VerifyRazorpayPaymentAPIView(APIView):
         return Response({
             "success": True,
             "message": (
-                "Payment verified and shipping processed."
-                if shipping_result["success"]
-                else "Payment verified. Shipping needs attention."
+                "Payment verified. Order is awaiting admin confirmation."
             ),
             "data": {
                 "ship_order_id": ship_order.id,
@@ -972,11 +1035,12 @@ class VerifyRazorpayPaymentAPIView(APIView):
                 "payment_status": ship_order.payment_status,
                 "order_status": ship_order.status,
                 "status": "success",
-                "shipping": shipping_result,
+                "checkout_id": checkout.id if checkout else None,
+                "shipping": shipping_results if checkout else shipping_results[0],
             }
         }, status=status.HTTP_200_OK)
 
-        
+
 class PropertySubscriptionCreateOrderAPIView(APIView):
 
     permission_classes = [IsAuthenticated]
@@ -1122,9 +1186,9 @@ class PropertySubscriptionCreateOrderAPIView(APIView):
                     "error": str(e)
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )        
-            
-            
+            )
+
+
 class PropertySubscriptionVerifyAPIView(APIView):
 
     permission_classes = [IsAuthenticated]
@@ -1355,8 +1419,8 @@ class PropertySubscriptionVerifyAPIView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-          
-            
+
+
 class PropertySubscriptionPlanCreateAPIView(APIView):
 
     def post(self, request):
@@ -1484,9 +1548,9 @@ class PropertySubscriptionPlanCreateAPIView(APIView):
                     "error": str(e)
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )            
-            
-            
+            )
+
+
 class PropertySubscriptionPlanListAPIView(APIView):
 
     def post(self, request):
@@ -1531,9 +1595,9 @@ class PropertySubscriptionPlanListAPIView(APIView):
                     "data": []
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )            
-            
-            
+            )
+
+
 class PropertySubscriptionPlanUpdateAPIView(APIView):
 
     def post(self, request):
@@ -1693,10 +1757,10 @@ class PropertySubscriptionPlanUpdateAPIView(APIView):
                     "error": str(e)
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )      
-            
-                  
-                  
+            )
+
+
+
 
 
 class CustomerSubscriptionCreateOrderAPIView(APIView):
@@ -1782,10 +1846,10 @@ class CustomerSubscriptionCreateOrderAPIView(APIView):
             "razorpay": {
                 "key_id": settings.RAZORPAY_KEY_ID
             }
-        }, status=status.HTTP_201_CREATED)                  
-        
-        
-        
+        }, status=status.HTTP_201_CREATED)
+
+
+
 class CustomerSubscriptionVerifyPaymentAPIView(APIView):
 
     @transaction.atomic
@@ -2072,9 +2136,9 @@ class CustomerSubscriptionVerifyPaymentAPIView(APIView):
                 )
             }
 
-        }, status=status.HTTP_200_OK) 
-        
-        
+        }, status=status.HTTP_200_OK)
+
+
 class CustomerSubscriptionPlanCreateAPIView(APIView):
 
     def post(self, request):
@@ -2188,10 +2252,10 @@ class CustomerSubscriptionPlanCreateAPIView(APIView):
                 "created_at": plan.created_at,
                 "updated_at": plan.updated_at
             }
-        }, status=status.HTTP_201_CREATED)        
-        
-        
-        
+        }, status=status.HTTP_201_CREATED)
+
+
+
 class CustomerSubscriptionPlanListAPIView(APIView):
 
     def post(self, request):
@@ -2219,9 +2283,9 @@ class CustomerSubscriptionPlanListAPIView(APIView):
             "message": "Customer subscription plans fetched successfully.",
             "count": len(data),
             "data": data
-        }, status=status.HTTP_200_OK)        
-        
-        
+        }, status=status.HTTP_200_OK)
+
+
 class CustomerSubscriptionPlanUpdateAPIView(APIView):
 
     def post(self, request):
@@ -2397,10 +2461,10 @@ class CustomerSubscriptionPlanUpdateAPIView(APIView):
                 "updated_at": plan.updated_at
             }
 
-        }, status=status.HTTP_200_OK)        
-        
-        
-        
+        }, status=status.HTTP_200_OK)
+
+
+
 class CustomerMySubscriptionsAPIView(APIView):
 
     authentication_classes = [JWTAuthentication]
@@ -2532,9 +2596,9 @@ class CustomerMySubscriptionsAPIView(APIView):
                     data
             },
             status=status.HTTP_200_OK
-        )        
-        
-        
+        )
+
+
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
@@ -2675,9 +2739,9 @@ class BazaarCommunicationVerifyPaymentAPIView(APIView):
 
             # Send WhatsApp only for newly verified payments.
             # Do not send again for already verified payments.
-            
+
             if not result.get("already_verified"):
-            
+
                 transaction.on_commit(
                     lambda: send_bazaar_communication_subscription_message(
                         payment=payment,
@@ -2809,4 +2873,4 @@ class BazaarCommunicationPaymentHistoryAPIView(APIView):
                 "data": serializer.data,
             },
             status=status.HTTP_200_OK,
-        )        
+        )

@@ -1,7 +1,7 @@
 from django.urls import path
 from .views import( CancelOrderAPIView,
                    CancelPickupAPIView, CompanyCancelledPrepaidOrderListAPIView, CompanyReplacementListAPIView,
-                   CreateShipOrderAPIView, DeliveredProductsListAPIView,
+                   CreateShipOrderAPIView, MultiCompanyCheckoutAPIView, ShipCheckoutDetailAPIView, DeliveredProductsListAPIView,
                    DownloadInvoiceAPIView,
                    DownloadLabelAPIView, 
                    DownloadManifestAPIView,
@@ -33,6 +33,8 @@ urlpatterns = [
     path("shipping-rates/", ShippingRateAPIView.as_view()),
     path("order-courier-rates/", OrderCourierRatesAPIView.as_view()),
     path("create-order/",CreateShipOrderAPIView.as_view(),name="create-order"),
+    path("multi-company-checkout/", MultiCompanyCheckoutAPIView.as_view(), name="multi-company-checkout"),
+    path("checkout-detail/", ShipCheckoutDetailAPIView.as_view(), name="checkout-detail"),
     path("my-orders/",MyOrdersAPIView.as_view(),name="my-orders"),
     path("my-order-detail/",MyOrderDetailAPIView.as_view(),name="my-order-detail"),
     path("ship-orders/",ShipOrderListAPIView.as_view(),name="ship-order-list"),

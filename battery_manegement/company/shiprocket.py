@@ -1,3 +1,4 @@
+import hashlib
 import requests
 import re
 
@@ -57,11 +58,76 @@ def generate_pickup_location_name(company):
     return name[:36]
 
 
+def split_shiprocket_address(address):
+    """Keep Shiprocket's primary address within 80 chars without losing detail."""
+    address = " ".join(str(address or "").split())
+    if len(address) <= 80:
+        return address, ""
+
+    split_at = address.rfind(" ", 0, 81)
+    if split_at <= 0:
+        split_at = 80
+    return address[:split_at].strip(), address[split_at:].strip()
+
+
+def generate_versioned_pickup_location_name(company):
+    """Build a stable nickname for a distinct set of pickup details."""
+    values = [
+        company.name or "",
+        company.owner_name or "",
+        company.email or "",
+        company.phone_number or "",
+        company.address or "",
+        company.village or "",
+        company.taluka or "",
+        company.district or "",
+        company.state or "",
+        company.pincode or "",
+        str(company.latitude or ""),
+        str(company.longitude or ""),
+    ]
+    suffix = hashlib.sha256("|".join(values).casefold().encode("utf-8")).hexdigest()[:8].upper()
+    base = generate_pickup_location_name(company)
+    return f"{base[:27]}-{suffix}"
+
+
 def create_company_pickup_location(company):
 
     token = get_shiprocket_token()
 
-    pickup_location = generate_pickup_location_name(company)
+    # Reuse the company's current nickname when its saved details still match.
+    # When they changed, a deterministic replacement nickname lets the seller
+    # update the address through QNX without creating duplicates on retries.
+    pickup_location = company.pickup_location or generate_pickup_location_name(company)
+    address, address_overflow = split_shiprocket_address(company.address)
+
+    if len(address) < 10:
+        raise Exception(
+            "Company pickup address is invalid. "
+            "Address must contain a proper house/flat/road address."
+        )
+
+    if company.latitude is None or company.longitude is None:
+        raise Exception(
+            "Pickup latitude and longitude are required. Select the exact pickup point "
+            "on the map and save its coordinates before registering it with Shiprocket."
+        )
+
+    latitude = float(company.latitude)
+    longitude = float(company.longitude)
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        raise Exception("Pickup latitude or longitude is outside the valid coordinate range.")
+
+    address_2_parts = [
+        address_overflow,
+        company.village,
+        company.taluka,
+        company.district,
+    ]
+    address_2 = ", ".join(
+        str(value).strip() for value in address_2_parts if value
+    )
+    city = company.district or company.taluka or company.village or ""
 
     # ==================================================
     # CHECK EXISTING PICKUP LOCATION
@@ -99,74 +165,78 @@ def create_company_pickup_location(company):
         .get("data", {})
         .get("shipping_address", [])
     )
+    if not pickup_locations and isinstance(existing_data.get("data"), list):
+        pickup_locations = existing_data["data"]
 
     # ==================================================
     # DUPLICATE CHECK
     # ==================================================
 
-    for location in pickup_locations:
+    def mismatched_fields(location):
+        requested_fields = {
+            "address": address,
+            "address_2": address_2,
+            "city": city,
+            "state": company.state or "",
+            "pin_code": company.pincode or "",
+            "email": company.email or "",
+            "phone": company.phone_number or "",
+            "name": company.owner_name or company.name,
+        }
+        fields = [
+            key for key, value in requested_fields.items()
+            if location.get(key) not in (None, "")
+            and " ".join(str(location.get(key)).split()).casefold()
+            != " ".join(str(value or "").split()).casefold()
+        ]
+        for key, value in (("lat", latitude), ("long", longitude)):
+            stored = location.get(key)
+            if stored not in (None, ""):
+                try:
+                    if abs(float(stored) - value) > 0.00001:
+                        fields.append("latitude" if key == "lat" else "longitude")
+                except (TypeError, ValueError):
+                    fields.append("latitude" if key == "lat" else "longitude")
+        return fields
 
-        existing_code = (
-            location.get("pickup_code")
-            or location.get("pickup_location")
-            or location.get("name")
-        )
+    def find_location(code):
+        for item in pickup_locations:
+            item_code = item.get("pickup_code") or item.get("pickup_location") or item.get("name")
+            if item_code == code:
+                return item
+        return None
 
-        if existing_code == pickup_location:
-
+    existing_location = find_location(pickup_location)
+    if existing_location:
+        mismatch_fields = mismatched_fields(existing_location)
+        if not mismatch_fields:
             return {
                 "success": True,
                 "already_exists": True,
                 "pickup_location": pickup_location,
-                "pickup_id": location.get("id"),
-                "response": location,
+                "pickup_id": existing_location.get("id"),
+                "phone_verified": existing_location.get("phone_verified"),
+                "response": existing_location,
             }
 
-    # ==================================================
-    # ADDRESS
-    # ==================================================
-
-    address = (
-        company.address.strip()
-        if company.address
-        else ""
-    )
-
-    if len(address) < 10:
-
-        raise Exception(
-            "Company pickup address is invalid. "
-            "Address must contain a proper house/flat/road address."
-        )
-
-    # ==================================================
-    # ADDRESS 2
-    # ==================================================
-
-    address_2_parts = [
-        company.village,
-        company.taluka,
-        company.district,
-    ]
-
-    address_2_parts = [
-        str(value).strip()
-        for value in address_2_parts
-        if value
-    ]
-
-    address_2 = ", ".join(address_2_parts)
-
-    # ==================================================
-    # CITY
-    # ==================================================
-
-    city = (
-        company.district
-        or company.taluka
-        or company.village
-        or ""
-    )
+        replacement_name = generate_versioned_pickup_location_name(company)
+        replacement_location = find_location(replacement_name)
+        if replacement_location:
+            replacement_mismatches = mismatched_fields(replacement_location)
+            if replacement_mismatches:
+                raise Exception(
+                    f"Shiprocket pickup '{replacement_name}' still differs in: "
+                    f"{', '.join(replacement_mismatches)}."
+                )
+            return {
+                "success": True,
+                "already_exists": True,
+                "pickup_location": replacement_name,
+                "pickup_id": replacement_location.get("id"),
+                "phone_verified": replacement_location.get("phone_verified"),
+                "response": replacement_location,
+            }
+        pickup_location = replacement_name
 
     # ==================================================
     # PAYLOAD
@@ -186,6 +256,8 @@ def create_company_pickup_location(company):
         "state": company.state or "",
         "country": "India",
         "pin_code": company.pincode,
+        "lat": latitude,
+        "long": longitude,
     }
 
     # ==================================================
@@ -212,12 +284,25 @@ def create_company_pickup_location(company):
             f"{response.text}"
         )
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise Exception(
+            "Shiprocket returned a non-JSON response while registering the pickup address."
+        ) from exc
+
+    if (
+        data.get("success") is False
+        or data.get("status") is False
+        or data.get("errors")
+    ):
+        raise Exception(f"Shiprocket rejected the pickup address: {data}")
 
     return {
         "success": True,
         "already_exists": False,
         "pickup_location": pickup_location,
+        "phone_verified": data.get("phone_verified"),
         "response": data,
     }    
     

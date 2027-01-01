@@ -107,7 +107,7 @@ urlpatterns = [
     # New API added, New Serializers added
     path('company/pending-product-enquiries/', CompanyAdminProductEnquiryListAPIView.as_view(), name='company-pending-product-enquiries'),
     path('company/latest-product-enquiries/', CompanyAdminLatestProductEnquiryListAPIView.as_view(), name='company-latest-product-enquiries'),
-           
+        
     path("product-enquiry/paid_unpaid_count/",ProductEnquiryCountAPIView.as_view(),name="product-enquiry-count",),
     path("company-wise-product-enquiry-count/",CompanyWiseProductEnquiryCountAPIView.as_view(),name="company-wise-product-enquiry-count",),
     path("company-wise-enquiry_complete-count/",CompanyWiseEnquiryCountAPIView.as_view(),name="company-wise-enquiry-count",),

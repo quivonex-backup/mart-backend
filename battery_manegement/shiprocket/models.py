@@ -7,6 +7,28 @@ from product.models import Product
 from order.models import Address
 
 
+class ShipCheckout(models.Model):
+    """Buyer checkout grouping company-specific ShipOrder records."""
+
+    PAYMENT_CHOICES = (
+        ("COD", "Cash On Delivery"),
+        ("PREPAID", "Prepaid"),
+    )
+
+    checkout_number = models.CharField(max_length=50, unique=True)
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name="ship_checkouts")
+    address = models.ForeignKey(Address, on_delete=models.PROTECT, related_name="ship_checkouts")
+    payment_method = models.CharField(max_length=20, choices=PAYMENT_CHOICES)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    shipping_charge = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    payment_status = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.checkout_number
+
+
 class ShipOrder(models.Model):
 
     PAYMENT_CHOICES = (
@@ -41,6 +63,10 @@ class ShipOrder(models.Model):
         )
 
     order_number = models.CharField(max_length=50, unique=True)
+    checkout = models.ForeignKey(
+        ShipCheckout, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="orders"
+    )
     user = models.ForeignKey(User,on_delete=models.CASCADE,null=True,blank=True,related_name="shiporders")
     company = models.ForeignKey(Company,on_delete=models.CASCADE,related_name="shiporders")
     product = models.ForeignKey(Product,on_delete=models.CASCADE,related_name="shiporders")
@@ -52,6 +78,13 @@ class ShipOrder(models.Model):
     )
 
     payment_status = models.BooleanField(default=False)
+    admin_confirmed = models.BooleanField(default=False)
+    admin_confirmed_at = models.DateTimeField(null=True, blank=True)
+    admin_confirmed_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="admin_confirmed_ship_orders"
+    )
+    admin_review_note = models.TextField(blank=True, default="")
     UPI_ID = models.CharField(max_length=100,blank=True,null=True)
     subtotal = models.DecimalField(max_digits=10,decimal_places=2)
     shipping_charge = models.DecimalField(max_digits=10,decimal_places=2,default=0)

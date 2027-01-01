@@ -4,7 +4,7 @@ from django.db import transaction
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 from agreement.models import MarketingPartnerAgreement
 from company.utils import send_upi_payout
@@ -240,6 +240,15 @@ from battery_manegement.firebase import send_fcm_notification
 #             },
 #             status=status.HTTP_201_CREATED,
 #         )
+def _pickup_verification_status(result):
+    value = result.get("phone_verified") if result else None
+    if value in (True, 1, "1"):
+        return "verified"
+    if value in (False, 0, "0"):
+        return "unverified"
+    return "unknown"
+
+
 class CompanyCreateAPIView(APIView):
 
     authentication_classes = [JWTAuthentication]
@@ -349,6 +358,34 @@ class CompanyCreateAPIView(APIView):
             registration_type=registration_type,
             payment_status=payment_status,
         )
+
+        # Register the pickup address as part of company creation so the
+        # company is ready for the later payment/order flow. Keep the company
+        # row if Shiprocket is unavailable; the response provides the company
+        # ID and retry endpoint so the user can correct details without
+        # creating a duplicate company.
+        try:
+            shiprocket_pickup = create_company_pickup_location(company)
+            pickup_code = shiprocket_pickup.get("pickup_location")
+            if not pickup_code:
+                raise Exception("Shiprocket did not return a pickup location code.")
+            company.pickup_location = pickup_code
+            company.save(update_fields=["pickup_location"])
+        except Exception as exc:
+            return Response(
+                {
+                    "status": False,
+                    "message": (
+                        "Company details were saved, but Shiprocket did not accept "
+                        "the pickup address. Correct the details and retry pickup validation."
+                    ),
+                    "company_created": True,
+                    "company_id": company.id,
+                    "pickup_validation_endpoint": "/company/pickup/validate/",
+                    "error": str(exc),
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
 
         # --------------------------------------------------
         # 6. UPLOAD LOGO
@@ -517,6 +554,9 @@ QNX Mart B2B Team
                     registration_type == "paid"
                 ),
 
+                "shiprocket_pickup": shiprocket_pickup,
+                "shiprocket_pickup_verification": _pickup_verification_status(shiprocket_pickup),
+
                 "data": response_serializer.data,
             },
             status=status.HTTP_201_CREATED
@@ -643,6 +683,62 @@ from payment.models import PaymentSetting
 
 #         }, status=status.HTTP_200_OK)
         
+class ValidateCompanyPickupAPIView(APIView):
+    """Register/validate a company's pickup address before paid registration."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        company_id = request.data.get("company_id")
+        if not company_id:
+            return Response({"status": False, "message": "company_id is required."}, status=400)
+        try:
+            company = Company.objects.get(id=company_id, user=request.user)
+        except Company.DoesNotExist:
+            return Response({"status": False, "message": "Company not found."}, status=404)
+
+        required = {
+            "address": company.address,
+            "city": company.district or company.taluka or company.village,
+            "state": company.state,
+            "pincode": company.pincode,
+            "phone_number": company.phone_number,
+            "email": company.email,
+            "latitude": company.latitude,
+            "longitude": company.longitude,
+        }
+        missing = [
+            key for key, value in required.items()
+            if value is None or (isinstance(value, str) and not value.strip())
+        ]
+        if missing:
+            return Response({"status": False, "message": "Pickup address is incomplete.", "missing_fields": missing}, status=400)
+
+        try:
+            result = create_company_pickup_location(company)
+        except Exception as exc:
+            return Response({
+                "status": False,
+                "message": "Shiprocket could not validate/register this pickup address. Correct the pickup details before continuing.",
+                "error": str(exc),
+            }, status=502)
+
+        pickup_code = result.get("pickup_location")
+        if not pickup_code:
+            return Response({"status": False, "message": "Shiprocket did not return a pickup location code."}, status=502)
+        company.pickup_location = pickup_code
+        company.save(update_fields=["pickup_location"])
+        return Response({
+            "status": True,
+            "message": "Shiprocket accepted the pickup address.",
+            "data": {"company_id": company.id, "pickup_location": pickup_code,
+                     "pickup_pincode": company.pincode, "already_registered": result.get("already_exists", False),
+                     "shiprocket_phone_verification": _pickup_verification_status(result)},
+            "note": "Pickup-address verification remains controlled by Shiprocket. Courier availability is checked for each buyer destination at checkout.",
+        }, status=200)
+
+
 class CreateCompanyPaymentOrderAPIView(APIView):
 
     authentication_classes = [JWTAuthentication]
@@ -674,6 +770,13 @@ class CreateCompanyPaymentOrderAPIView(APIView):
                 },
                 status=status.HTTP_404_NOT_FOUND
             )
+
+        if not company.pickup_location:
+            return Response({
+                "status": False,
+                "message": "Validate and register the pickup address before creating the company registration payment order.",
+                "validation_endpoint": "/company/pickup/validate/",
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         # =========================================
         # CHECK FREE / PAID
@@ -1217,21 +1320,27 @@ class VerifyCompanyPaymentAPIView(APIView):
             # 15. CREATE SHIPROCKET PICKUP LOCATION
             # =====================================================
 
-            shiprocket_result = None
+            shiprocket_result = {
+                "success": bool(company.pickup_location),
+                "pickup_location": company.pickup_location,
+                "already_registered": True,
+                "skipped_revalidation": bool(company.pickup_location),
+            }
 
             shiprocket_error = None
 
-            try:
-
-                shiprocket_result = (
-                    create_company_pickup_location(
-                        company
-                    )
-                )
-
-            except Exception as e:
-
-                shiprocket_error = str(e)
+            # Backward compatibility for payment orders created before pickup
+            # registration moved into CompanyCreateAPIView.
+            if not company.pickup_location:
+                try:
+                    shiprocket_result = create_company_pickup_location(company)
+                    company.pickup_location = shiprocket_result.get("pickup_location")
+                    if company.pickup_location:
+                        company.save(update_fields=["pickup_location"])
+                    else:
+                        shiprocket_error = "Shiprocket did not return a pickup location code."
+                except Exception as e:
+                    shiprocket_error = str(e)
 
             # =====================================================
             # 16. FINAL RESPONSE
@@ -1594,10 +1703,10 @@ from .s3_upload import upload_file_to_s3, delete_file_from_s3
 
 class CompanyUpdateAPIView(APIView):
     permission_classes = [IsAuthenticated]
-    parser_classes = [MultiPartParser, FormParser]
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
  
     def post(self, request):
-        company_id = request.data.get("id")
+        company_id = request.data.get("company_id") or request.data.get("id")
         if not company_id:
             return Response({
                 "status": False,
@@ -1624,8 +1733,65 @@ class CompanyUpdateAPIView(APIView):
                 "status": False,
                 "errors": serializer.errors
             }, status=400)
+
+        pickup_fields = (
+            "name", "owner_name", "email", "phone_number", "address",
+            "village", "taluka", "district", "state", "pincode",
+            "latitude", "longitude",
+        )
+        old_pickup_values = {
+            field: getattr(company, field) for field in pickup_fields
+        }
+        address_fields = ("address", "village", "taluka", "district", "state", "pincode")
+        address_changed = any(
+            old_pickup_values[field] != serializer.validated_data.get(field, old_pickup_values[field])
+            for field in address_fields
+        )
+        if address_changed and (
+            request.data.get("latitude") in (None, "")
+            or request.data.get("longitude") in (None, "")
+        ):
+            return Response({
+                "status": False,
+                "message": "When changing the pickup address, send the new map latitude and longitude too.",
+                "required_fields": ["latitude", "longitude"],
+            }, status=400)
  
+        pickup_details_changed = any(
+            old_pickup_values[field] != serializer.validated_data.get(field, old_pickup_values[field])
+            for field in pickup_fields
+        )
+        pickup_details_submitted = any(field in request.data for field in pickup_fields)
+        pickup_result = None
+        if pickup_details_submitted and (pickup_details_changed or not company.pickup_location):
+            try:
+                # Validate the proposed company details against the same
+                # Shiprocket nickname before saving them locally. If Shiprocket
+                # still has the old address, leave the company unchanged and
+                # ask the user to edit/OTP-verify that existing record first.
+                candidate = Company.objects.get(pk=company.pk)
+                for field in pickup_fields:
+                    if field in serializer.validated_data:
+                        setattr(candidate, field, serializer.validated_data[field])
+                pickup_result = create_company_pickup_location(candidate)
+                if not pickup_result.get("pickup_location"):
+                    raise Exception("Shiprocket did not return a pickup location code.")
+            except Exception as exc:
+                return Response({
+                    "status": False,
+                    "message": (
+                        "Shiprocket could not register the updated pickup details. "
+                        "Company details were not changed; correct the pickup data and retry."
+                    ),
+                    "company_updated": False,
+                    "company_id": company.id,
+                    "error": str(exc),
+                }, status=502)
+
         company = serializer.save()
+        if pickup_result:
+            company.pickup_location = pickup_result["pickup_location"]
+            company.save(update_fields=["pickup_location"])
  
         logo = request.FILES.get("logo")
         if logo:
@@ -1672,6 +1838,8 @@ class CompanyUpdateAPIView(APIView):
         return Response({
             "status": True,
             "message": "Company updated successfully",
+            "pickup_location": company.pickup_location,
+            "shiprocket_pickup_verification": _pickup_verification_status(pickup_result),
             "data": response_serializer.data
         }, status=200)
 

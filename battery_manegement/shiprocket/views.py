@@ -7,18 +7,42 @@ from company.models import Company
 from product.models import Product
 from order.models import Address
 from state.services.shiprocket import ShiprocketService, get_shipping_rates
+from state.services.shipping_package import calculate_package_dimensions
 from battery_manegement.firebase import send_fcm_notification
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.permissions import IsAuthenticated
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import random
-from .models import ShipOrder, ShipOrderItem
+from .models import ShipOrder, ShipOrderItem, ShipCheckout
 from .models import ReturnOrder
 from django.db.models import Q
 import uuid
 from django.db.models import Q, Prefetch   
 from .serializers import ReplaceOrderListSerializer 
- 
+
+def select_surface_courier(shiprocket_response):
+    """Choose Shiprocket's recommended surface courier, or the first surface option."""
+    data = shiprocket_response.get("data") or {}
+    surface_couriers = [
+        courier for courier in (data.get("available_courier_companies") or [])
+        if courier.get("is_surface") is True
+    ]
+    recommended_id = data.get("recommended_courier_company_id")
+    recommended = next(
+        (courier for courier in surface_couriers
+         if courier.get("courier_company_id") == recommended_id),
+        None,
+    )
+    return surface_couriers, recommended or (surface_couriers[0] if surface_couriers else None)
+
+
+def calculate_courier_charge(courier, cod=False):
+    """Calculate freight and the optional COD fee consistently for both quote endpoints."""
+    freight = Decimal(str(courier.get("freight_charge") or 0))
+    cod_fee = Decimal(str(courier.get("cod_charges") or 0)) if cod else Decimal("0.00")
+    return (freight + cod_fee).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 class ShippingRateAPIView(APIView):
 
     authentication_classes = []
@@ -30,6 +54,7 @@ class ShippingRateAPIView(APIView):
         # GET REQUEST DATA
         # =====================================================
 
+        items = request.data.get("items")
         product_ids = request.data.get("product_ids")
         address_id = request.data.get("address_id")
 
@@ -42,16 +67,35 @@ class ShippingRateAPIView(APIView):
         # VALIDATE PRODUCT IDS
         # =====================================================
 
-        if not product_ids:
+        if items is None and not product_ids:
             return Response(
                 {
                     "status": False,
-                    "message": "product_ids is required."
+                    "message": "items or product_ids is required."
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if not isinstance(product_ids, list):
+        quantities = {}
+        if items is not None:
+            if not isinstance(items, list) or not items:
+                return Response(
+                    {"status": False, "message": "items must be a non-empty array."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                for row in items:
+                    product_id = int(row["product_id"])
+                    quantity = int(row["quantity"])
+                    if product_id < 1 or quantity < 1:
+                        raise ValueError
+                    quantities[product_id] = quantities.get(product_id, 0) + quantity
+            except (KeyError, TypeError, ValueError):
+                return Response(
+                    {"status": False, "message": "Each item needs a valid product_id and positive integer quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif not isinstance(product_ids, list):
             return Response(
                 {
                     "status": False,
@@ -60,7 +104,7 @@ class ShippingRateAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if len(product_ids) == 0:
+        elif len(product_ids) == 0:
             return Response(
                 {
                     "status": False,
@@ -68,6 +112,18 @@ class ShippingRateAPIView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )
+        else:
+            try:
+                for raw_product_id in product_ids:
+                    product_id = int(raw_product_id)
+                    if product_id < 1:
+                        raise ValueError
+                    quantities[product_id] = quantities.get(product_id, 0) + 1
+            except (TypeError, ValueError):
+                return Response(
+                    {"status": False, "message": "product_ids must contain valid positive integers."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # =====================================================
         # VALIDATE ADDRESS
@@ -92,7 +148,7 @@ class ShippingRateAPIView(APIView):
                 Product.objects
                 .select_related("company")
                 .filter(
-                    id__in=product_ids,
+                    id__in=quantities,
                     is_active=True
                 )
             )
@@ -121,7 +177,7 @@ class ShippingRateAPIView(APIView):
 
             missing_product_ids = [
                 product_id
-                for product_id in product_ids
+                for product_id in quantities
                 if product_id not in found_ids
             ]
 
@@ -246,18 +302,23 @@ class ShippingRateAPIView(APIView):
                         status=status.HTTP_400_BAD_REQUEST
                     )
 
+                if not company.pickup_location:
+                    return Response(
+                        {
+                            "status": False,
+                            "message": f"Pickup location is missing for company {company.name}.",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
                 # =============================================
                 # CALCULATE TOTAL WEIGHT & DIMENSIONS
                 # =============================================
 
-                total_weight = 0.0
-                total_length = 0.0
-                total_breadth = 0.0
-                total_height = 0.0
-
                 company_products_data = []
 
                 for product in company_product_list:
+                    quantity = quantities[product.id]
 
                     weight = float(
                         product.weight or 0
@@ -275,11 +336,6 @@ class ShippingRateAPIView(APIView):
                         product.height or 0
                     )
 
-                    total_weight += weight
-                    total_length += length
-                    total_breadth += breadth
-                    total_height += height
-
                     company_products_data.append(
                         {
                             "product_id": product.id,
@@ -293,21 +349,27 @@ class ShippingRateAPIView(APIView):
                             "breadth": breadth,
 
                             "height": height,
+                            "quantity": quantity,
                         }
                     )
+
+                package = calculate_package_dimensions(
+                    (product, quantities[product.id])
+                    for product in company_product_list
+                )
 
                 # =============================================
                 # WEIGHT VALIDATION
                 # =============================================
 
-                if total_weight <= 0:
+                if min(package.values()) <= 0:
 
                     return Response(
                         {
                             "status": False,
                             "message": (
-                                f"Product weight must be greater "
-                                f"than 0 for company "
+                                f"Product dimensions and weight must be "
+                                f"greater than 0 for company "
                                 f"{company.name}."
                             )
                         },
@@ -325,13 +387,13 @@ class ShippingRateAPIView(APIView):
 
                         delivery_pincode=address.pincode,
 
-                        weight=total_weight,
+                        weight=package["weight"],
 
-                        length=total_length,
+                        length=package["length"],
 
-                        breadth=total_breadth,
+                        breadth=package["breadth"],
 
-                        height=total_height,
+                        height=package["height"],
 
                         cod=cod,
                     )
@@ -341,25 +403,17 @@ class ShippingRateAPIView(APIView):
                 # AVAILABLE COURIERS
                 # =============================================
 
-                available_couriers = (
+                surface_couriers, selected_surface_courier = select_surface_courier(
                     shiprocket_response
-                    .get("data", {})
-                    .get(
-                        "available_courier_companies",
-                        []
-                    )
                 )
-
-                # =============================================
-                # IMPORTANT:
-                # ONLY SURFACE COURIERS
-                # =============================================
-
-                surface_couriers = [
-                    courier
-                    for courier in available_couriers
-                    if courier.get("is_surface") is True
-                ]
+                if not selected_surface_courier:
+                    return Response(
+                        {
+                            "status": False,
+                            "message": f"No surface courier is available for {company.name} pickup location.",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
                 courier_list = []
 
@@ -370,11 +424,8 @@ class ShippingRateAPIView(APIView):
                 # =============================================
 
                 recommended_courier_company_id = (
-                    shiprocket_response
-                    .get("data", {})
-                    .get(
-                        "recommended_courier_company_id"
-                    )
+                    selected_surface_courier.get("courier_company_id")
+                    if selected_surface_courier else None
                 )
 
                 # =============================================
@@ -384,29 +435,14 @@ class ShippingRateAPIView(APIView):
 
                 for courier in surface_couriers:
 
-                    freight_charge = float(
-                        courier.get(
-                            "freight_charge",
-                            0
-                        )
-                    )
-
-                    cod_charges = float(
-                        courier.get(
-                            "cod_charges",
-                            0
-                        )
-                    )
+                    freight_charge = float(Decimal(str(courier.get("freight_charge") or 0)))
+                    cod_charges = float(Decimal(str(courier.get("cod_charges") or 0)))
 
                     # =========================================
                     # TOTAL CHARGE
                     # =========================================
 
-                    total_charge = (
-                        freight_charge + cod_charges
-                        if cod
-                        else freight_charge
-                    )
+                    total_charge = float(calculate_courier_charge(courier, cod=cod))
 
                     courier_list.append(
                         {
@@ -473,34 +509,11 @@ class ShippingRateAPIView(APIView):
                 # RECOMMENDED COURIER
                 # =============================================
 
-                recommended_courier = None
-
-                if recommended_courier_company_id:
-
-                    for courier in courier_list:
-
-                        if (
-                            courier[
-                                "courier_company_id"
-                            ]
-                            ==
-                            recommended_courier_company_id
-                        ):
-
-                            recommended_courier = courier
-
-                            break
-
-                # =============================================
-                # FALLBACK FIRST SURFACE COURIER
-                # =============================================
-
-                if (
-                    not recommended_courier
-                    and courier_list
-                ):
-
-                    recommended_courier = courier_list[0]
+                recommended_courier = next(
+                    (courier for courier in courier_list
+                     if courier.get("courier_company_id") == recommended_courier_company_id),
+                    None,
+                )
 
                 # =============================================
                 # SHIPPING CHARGE
@@ -543,16 +556,16 @@ class ShippingRateAPIView(APIView):
                         "shipment":
                             {
                                 "total_weight":
-                                    total_weight,
+                                    package["weight"],
 
                                 "length":
-                                    total_length,
+                                    package["length"],
 
                                 "breadth":
-                                    total_breadth,
+                                    package["breadth"],
 
                                 "height":
-                                    total_height,
+                                    package["height"],
                             },
 
                         "recommended_courier_company_id":
@@ -627,6 +640,7 @@ class ShippingRateAPIView(APIView):
             )
             
 
+
 class OrderCourierRatesAPIView(APIView):
 
     authentication_classes = [JWTAuthentication]
@@ -646,17 +660,13 @@ class OrderCourierRatesAPIView(APIView):
             )
 
         try:
-
             order = ShipOrder.objects.select_related(
                 "product",
                 "company",
                 "address"
-            ).get(
-                id=order_id
-            )
+            ).get(id=order_id)
 
         except ShipOrder.DoesNotExist:
-
             return Response(
                 {
                     "success": False,
@@ -667,12 +677,11 @@ class OrderCourierRatesAPIView(APIView):
 
         try:
 
-            product = order.product
             company = order.company
             address = order.address
 
             # ==========================================
-            # Validate Pincodes
+            # 1. VALIDATE PINCODES
             # ==========================================
 
             if not company.pincode:
@@ -694,41 +703,63 @@ class OrderCourierRatesAPIView(APIView):
                 )
 
             # ==========================================
-            # Product Details
+            # 2. GET ALL PRODUCTS IN SELLER ORDER
             # ==========================================
 
-            weight = float(
-                product.weight or 0
+            order_items = list(
+                order.itemss.select_related("product").all()
             )
 
-            length = float(
-                product.length or 0
-            )
+            # Support older orders without ShipOrderItem records
+            if order_items:
 
-            breadth = float(
-                product.width or 0
-            )
+                package_items = [
+                    (item.product, item.quantity)
+                    for item in order_items
+                ]
 
-            height = float(
-                product.height or 0
-            )
+            else:
 
-            # Quantity
-            total_weight = (
-                weight * order.quantity
-            )
+                package_items = [
+                    (order.product, order.quantity)
+                ]
 
             # ==========================================
-            # Payment
+            # 3. CALCULATE COMBINED PACKAGE
+            # ==========================================
+
+            package = calculate_package_dimensions(
+                package_items
+            )
+
+            weight = package["weight"]
+            length = package["length"]
+            breadth = package["breadth"]
+            height = package["height"]
+
+            if min(weight, length, breadth, height) <= 0:
+                return Response(
+                    {
+                        "success": False,
+                        "message": (
+                            "Product dimensions and weight "
+                            "must be greater than zero."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # ==========================================
+            # 4. PAYMENT METHOD
             # ==========================================
 
             cod = (
-                order.payment_method.upper()
+                (order.payment_method or "").upper()
                 == "COD"
             )
 
             # ==========================================
-            # Shiprocket Rates
+            # 5. SHIPROCKET COURIER RATES
             # ==========================================
 
             shiprocket_response = (
@@ -738,7 +769,7 @@ class OrderCourierRatesAPIView(APIView):
 
                     delivery_pincode=address.pincode,
 
-                    weight=total_weight,
+                    weight=weight,
 
                     length=length,
 
@@ -751,7 +782,7 @@ class OrderCourierRatesAPIView(APIView):
             )
 
             # ==========================================
-            # Available Couriers
+            # 6. AVAILABLE COURIERS
             # ==========================================
 
             available_couriers = (
@@ -781,15 +812,11 @@ class OrderCourierRatesAPIView(APIView):
                     ) or 0
                 )
 
-                # Final Rate
-                if cod:
-                    rate = (
-                        freight_charge
-                        +
-                        cod_charges
-                    )
-                else:
-                    rate = freight_charge
+                # Add COD fee only for COD orders
+                rate = (
+                    freight_charge + cod_charges
+                    if cod else freight_charge
+                )
 
                 courier_list.append(
                     {
@@ -797,19 +824,15 @@ class OrderCourierRatesAPIView(APIView):
                             "courier_company_id"
                         ),
 
-                        "rate": round(
-                            rate,
-                            2
-                        )
+                        "rate": round(rate, 2)
                     }
                 )
 
             # ==========================================
-            # No Courier
+            # 7. NO COURIER AVAILABLE
             # ==========================================
 
             if not courier_list:
-
                 return Response(
                     {
                         "success": False,
@@ -819,7 +842,7 @@ class OrderCourierRatesAPIView(APIView):
                 )
 
             # ==========================================
-            # Final Response
+            # 8. FINAL RESPONSE
             # ==========================================
 
             return Response(
@@ -830,6 +853,16 @@ class OrderCourierRatesAPIView(APIView):
                 status=status.HTTP_200_OK
             )
 
+        except (ValueError, TypeError) as e:
+
+            return Response(
+                {
+                    "success": False,
+                    "message": str(e)
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         except Exception as e:
 
             return Response(
@@ -838,100 +871,9 @@ class OrderCourierRatesAPIView(APIView):
                     "message": str(e)
                 },
                 status=status.HTTP_400_BAD_REQUEST
-            )            
-# import re
-
-# from rest_framework.views import APIView
-# from rest_framework.response import Response
-
-# from .models import ShipOrder
-# from product.models import Product
-# from order.models import Address
+            )
 
 
-# class ShippingRateAPIView(APIView):
-
-#     def post(self, request):
-
-#         product_id = request.data.get("product_id")
-#         address_id = request.data.get("address_id")
-#         payment_method = request.data.get("payment_method", "Prepaid")
-
-#         try:
-#             product = Product.objects.select_related("company").get(id=product_id)
-#             company = product.company
-#             address = Address.objects.get(id=address_id)
-
-#         except Product.DoesNotExist:
-#             return Response({
-#                 "success": False,
-#                 "message": "Product not found."
-#             }, status=404)
-
-#         except Address.DoesNotExist:
-#             return Response({
-#                 "success": False,
-#                 "message": "Address not found."
-#             }, status=404)
-
-#         weight = float(re.findall(r"[\d.]+", product.weight)[0])
-
-#         # Demo shipping charges
-#         if weight <= 0.5:
-#             base_charge = 60
-#         elif weight <= 1:
-#             base_charge = 80
-#         elif weight <= 5:
-#             base_charge = 140
-#         else:
-#             base_charge = 250
-
-#         cod = payment_method.upper() == "COD"
-
-#         couriers = [
-#             {
-#                 "courier_company_id": 31,
-#                 "courier_name": "Delhivery Surface",
-#                 "shipping_charge": base_charge,
-#                 "cod_charge": 40 if cod else 0,
-#                 "total_charge": base_charge + (40 if cod else 0),
-#                 "delivery_days": 3,
-#                 "rating": 4.8,
-#                 "cod_available": True
-#             },
-#             {
-#                 "courier_company_id": 45,
-#                 "courier_name": "Xpressbees",
-#                 "shipping_charge": base_charge + 15,
-#                 "cod_charge": 40 if cod else 0,
-#                 "total_charge": base_charge + 15 + (40 if cod else 0),
-#                 "delivery_days": 2,
-#                 "rating": 4.9,
-#                 "cod_available": True
-#             },
-#             {
-#                 "courier_company_id": 13,
-#                 "courier_name": "DTDC",
-#                 "shipping_charge": base_charge + 25,
-#                 "cod_charge": 40 if cod else 0,
-#                 "total_charge": base_charge + 25 + (40 if cod else 0),
-#                 "delivery_days": 4,
-#                 "rating": 4.6,
-#                 "cod_available": True
-#             }
-#         ]
-
-#         return Response({
-#             "success": True,
-#             "company": company.name,
-#             "pickup_pincode": company.pincode,
-#             "delivery_pincode": address.pincode,
-#             "product": product.name,
-#             "weight": product.weight,
-#             "payment_method": payment_method,
-#             "available_couriers": couriers
-#         })
-  
 
 class MyOrdersAPIView(APIView):
 
@@ -1538,6 +1480,181 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 logger = logging.getLogger(__name__)
+
+
+class MultiCompanyCheckoutAPIView(APIView):
+    """Create one buyer checkout and one local ShipOrder per company."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        items = request.data.get("items")
+        address_id = request.data.get("address_id")
+        payment_method = str(request.data.get("payment_method", "COD")).upper()
+        if not isinstance(items, list) or not items:
+            return Response({"success": False, "message": "items must be a non-empty list of product_id and quantity."}, status=400)
+        if not address_id or payment_method not in ("COD", "PREPAID"):
+            return Response({"success": False, "message": "address_id and valid payment_method (COD or PREPAID) are required."}, status=400)
+        try:
+            address = Address.objects.get(id=address_id, user=request.user)
+        except Address.DoesNotExist:
+            return Response({"success": False, "message": "Address not found."}, status=404)
+
+        quantities = {}
+        try:
+            for row in items:
+                product_id = int(row["product_id"])
+                quantity = int(row["quantity"])
+                if quantity < 1:
+                    raise ValueError
+                quantities[product_id] = quantities.get(product_id, 0) + quantity
+        except (KeyError, TypeError, ValueError):
+            return Response({"success": False, "message": "Each item needs a valid product_id and positive integer quantity."}, status=400)
+
+        products = list(Product.objects.select_related("company").filter(id__in=quantities, is_active=True))
+        if len(products) != len(quantities):
+            return Response({"success": False, "message": "One or more products were not found or are inactive."}, status=404)
+        grouped = {}
+        for product in products:
+            if not product.company or not product.company.pincode or not product.company.pickup_location:
+                return Response({"success": False, "message": f"Company pickup details are incomplete for product {product.id}."}, status=400)
+            if not address.pincode:
+                return Response({"success": False, "message": "Delivery address pincode is missing."}, status=400)
+            grouped.setdefault(product.company_id, []).append((product, quantities[product.id]))
+
+        # Quote each seller separately because each uses its own pickup location.
+        prepared = []
+        grand_subtotal = Decimal("0.00")
+        grand_shipping = Decimal("0.00")
+        try:
+            for company_id, company_items in grouped.items():
+                company = company_items[0][0].company
+                subtotal = Decimal("0.00")
+                for product, quantity in company_items:
+                    price = Decimal(str(product.final_price if product.final_price is not None else product.price))
+                    subtotal += price * quantity
+                package = calculate_package_dimensions(company_items)
+                if min(package.values()) <= 0:
+                    raise ValueError(f"Valid package dimensions and weight are required for {company.name}.")
+                quote = ShiprocketService.check_serviceability(
+                    pickup_pincode=company.pincode, delivery_pincode=address.pincode,
+                    weight=package["weight"], length=package["length"],
+                    breadth=package["breadth"], height=package["height"],
+                    cod=(payment_method == "COD"),
+                )
+                surface_couriers, courier = select_surface_courier(quote)
+                if not courier:
+                    raise ValueError(f"No surface courier is available for {company.name} pickup location.")
+                shipping = calculate_courier_charge(
+                    courier,
+                    cod=(payment_method == "COD"),
+                )
+                prepared.append({"company": company, "items": company_items, "subtotal": subtotal,
+                                "shipping": shipping, "package": package, "courier": courier})
+                grand_subtotal += subtotal
+                grand_shipping += shipping
+        except (ValueError, TypeError, InvalidOperation) as exc:
+            return Response({"success": False, "message": str(exc)}, status=400)
+        except Exception:
+            logger.exception("Multi-company shipping quote failed")
+            return Response({"success": False, "message": "Unable to calculate shipping for all company orders."}, status=502)
+
+        checkout_number = "QNXC" + uuid.uuid4().hex[:12].upper()
+        orders_data = []
+        try:
+            with transaction.atomic():
+                checkout = ShipCheckout.objects.create(
+                    checkout_number=checkout_number, user=request.user, address=address,
+                    payment_method=payment_method, subtotal=grand_subtotal,
+                    shipping_charge=grand_shipping, total_amount=grand_subtotal + grand_shipping,
+                )
+                for group in prepared:
+                    company = group["company"]
+                    order_number = "QNX" + uuid.uuid4().hex[:12].upper()
+                    first_product, first_quantity = group["items"][0]
+                    group_total = group["subtotal"] + group["shipping"]
+                    order = ShipOrder.objects.create(
+                        checkout=checkout, order_number=order_number, user=request.user,
+                        company=company, product=first_product, address=address,
+                        quantity=first_quantity, payment_method=payment_method,
+                        payment_status=False, subtotal=group["subtotal"],
+                        shipping_charge=group["shipping"], courier_id=group["courier"].get("courier_company_id"),
+                        courier_name=group["courier"].get("courier_name"),
+                        total_amount=group_total, status="PENDING",
+                        notes=request.data.get("notes", ""),
+                    )
+                    for product, quantity in group["items"]:
+                        price = Decimal(str(product.final_price if product.final_price is not None else product.price))
+                        ShipOrderItem.objects.create(order=order, product=product, quantity=quantity,
+                                                     price=price, total=price * quantity)
+                    orders_data.append({"order_id": order.id, "order_number": order.order_number,
+                                        "company": company.name, "pickup_location": company.pickup_location,
+                                        "subtotal": str(group["subtotal"]), "shipping_charge": str(group["shipping"]),
+                                        "total_amount": str(group_total),
+                                        "items": [{"product_id": p.id, "name": p.name, "quantity": q}
+                                                for p, q in group["items"]]})
+        except Exception:
+            logger.exception("Multi-company checkout persistence failed")
+            return Response(
+                {"success": False, "message": "Checkout could not be saved. No orders were created."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        # Both COD and PREPAID wait for admin confirmation before Shiprocket.
+        shipment_results = []
+
+        return Response({"success": True, "message": "Checkout created.",
+                        "data": {"checkout_id": checkout.id, "checkout_number": checkout.checkout_number,
+                                "payment_method": payment_method, "subtotal": str(checkout.subtotal),
+                                "shipping_charge": str(checkout.shipping_charge),
+                                "total_amount": str(checkout.total_amount), "orders": orders_data,
+                                "payment_status": checkout.payment_status,
+                                "shipments": shipment_results}}, status=201)
+
+
+class ShipCheckoutDetailAPIView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        checkout_id = request.data.get("checkout_id")
+        if not checkout_id:
+            return Response({"success": False, "message": "checkout_id is required."}, status=400)
+        try:
+            checkout = ShipCheckout.objects.prefetch_related(
+                "orders__itemss__product", "orders__shipment"
+            ).get(id=checkout_id, user=request.user)
+        except ShipCheckout.DoesNotExist:
+            return Response({"success": False, "message": "Checkout not found."}, status=404)
+        orders = []
+        for order in checkout.orders.all().order_by("id"):
+            shipment = getattr(order, "shipment", None)
+            orders.append({
+                "order_id": order.id,
+                "order_number": order.order_number,
+                "company": order.company.name,
+                "pickup_location": order.company.pickup_location,
+                "status": order.status,
+                "admin_confirmed": order.admin_confirmed,
+                "admin_confirmed_at": order.admin_confirmed_at,
+                "subtotal": str(order.subtotal),
+                "shipping_charge": str(order.shipping_charge),
+                "total_amount": str(order.total_amount),
+                "items": [{"product_id": item.product_id, "name": item.product.name,
+                           "quantity": item.quantity, "unit_price": str(item.price),
+                           "total": str(item.total)} for item in order.itemss.all()],
+                "shipment": ({"shipment_id": shipment.shipment_id, "awb_code": shipment.awb_code,
+                              "tracking_url": shipment.tracking_url, "status": shipment.status}
+                             if shipment else None),
+            })
+        return Response({"success": True, "data": {
+            "checkout_id": checkout.id, "checkout_number": checkout.checkout_number,
+            "payment_method": checkout.payment_method, "payment_status": checkout.payment_status,
+            "subtotal": str(checkout.subtotal), "shipping_charge": str(checkout.shipping_charge),
+            "total_amount": str(checkout.total_amount), "orders": orders,
+        }})
+
+
 def get_numeric_value(value, default=0.0):
     if value is None or str(value).strip() == "":
         return default
@@ -1599,6 +1716,7 @@ class CreateShipOrderAPIView(APIView):
         payment_method = str(
             request.data.get("payment_method", "COD")
         ).upper()
+        cod = payment_method == "COD"
         notes = request.data.get("notes", "")
 
         # ============================================
@@ -1680,9 +1798,10 @@ class CreateShipOrderAPIView(APIView):
                 "message": "Shiprocket pickup location missing."
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        # ============================================
-        # 2. PRODUCT PRICE AND DIMENSIONS
-        # ============================================
+
+# ============================================
+# 2. PRODUCT PRICE AND PACKAGE DIMENSIONS
+# ============================================
 
         try:
             price = Decimal(str(
@@ -1693,27 +1812,34 @@ class CreateShipOrderAPIView(APIView):
 
             subtotal = price * quantity
 
-            def dimension(value):
-                return float(str(value or 0).split()[0])
+            # Use the shared package estimator.
+            # Weight = product weight * quantity
+            # Length and breadth = product footprint
+            # Height = product height * quantity
 
-            weight = dimension(product.weight)
-            length = dimension(product.length)
-            breadth = dimension(product.width)
-            height = dimension(product.height)
+            package = calculate_package_dimensions([
+                (product, quantity)
+            ])
+
+            weight = package["weight"]
+            length = package["length"]
+            breadth = package["breadth"]
+            height = package["height"]
 
             if min(weight, length, breadth, height) <= 0:
                 return Response({
                     "success": False,
-                    "message": "Product dimensions and weight must be greater than zero."
+                    "message": (
+                        "Product dimensions and weight "
+                        "must be greater than zero."
+                    )
                 }, status=status.HTTP_400_BAD_REQUEST)
 
-        except (ValueError, TypeError, InvalidOperation, IndexError):
+        except (ValueError, TypeError, InvalidOperation) as exc:
             return Response({
                 "success": False,
-                "message": "Invalid product price or dimensions."
+                "message": f"Invalid product price or dimensions: {str(exc)}"
             }, status=status.HTTP_400_BAD_REQUEST)
-
-        cod = payment_method == "COD"
 
         # ============================================
         # 3. SHIPROCKET SERVICEABILITY
@@ -1848,10 +1974,9 @@ class CreateShipOrderAPIView(APIView):
         # PREPAID PAYMENT VERIFICATION
         # ============================================
 
-        if order.payment_method == "PREPAID" and not order.payment_status:
-            return Response({
+        return Response({
                 "success": True,
-                "message": "Order created. Complete payment before shipping.",
+                "message": "Order created and awaiting admin confirmation before Shiprocket processing.",
                 "data": {
                     "order_id": order.id,
                     "order_number": order.order_number,
@@ -1859,9 +1984,13 @@ class CreateShipOrderAPIView(APIView):
                     "payment_status": order.payment_status,
                     "total_amount": str(order.total_amount),
                     "status": order.status,
-                    "shiprocket_created": False
+                    "shiprocket_created": False,
+                    "admin_confirmed": order.admin_confirmed
                 }
             }, status=status.HTTP_201_CREATED)
+
+        # Legacy inline Shiprocket code below is retained for history; the
+        # response above ensures every single-order checkout waits for admin.
 
         payload = {
             "order_id": order.order_number,
@@ -2357,10 +2486,14 @@ class ShipOrderListCompanyAPIView(APIView):
             
 class ShipOrderListAPIView(APIView):
 
-    authentication_classes = []
-    permission_classes = []
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
+
+        role_name = getattr(getattr(request.user, "role", None), "role_name", "")
+        if not (request.user.is_staff or request.user.is_superuser or str(role_name).lower() == "admin"):
+            return Response({"success": False, "message": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
 
         try:
 
@@ -2387,6 +2520,9 @@ class ShipOrderListAPIView(APIView):
                     "order_id": order.id,
 
                     "order_number": order.order_number,
+                    "admin_confirmed": order.admin_confirmed,
+                    "admin_confirmed_at": order.admin_confirmed_at,
+                    "admin_review_note": order.admin_review_note,
 
                     # =========================
                     # USER
@@ -2558,9 +2694,35 @@ from shiprocket.models import ShipOrder, Shipment
 from state.services.shiprocket import ShiprocketService
 
 
+
 class ShiprocketCreateOrderAPIView(APIView):
 
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
+
+        # -------------------------------
+        # Admin Permission
+        # -------------------------------
+        role_name = getattr(
+            getattr(request.user, "role", None),
+            "role_name",
+            ""
+        )
+
+        if not (
+            request.user.is_staff
+            or request.user.is_superuser
+            or str(role_name).lower() == "admin"
+        ):
+            return Response(
+                {
+                    "success": False,
+                    "message": "Admin access required."
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         order_id = request.data.get("order_id")
 
@@ -2573,8 +2735,10 @@ class ShiprocketCreateOrderAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        # -------------------------------
+        # Get Order
+        # -------------------------------
         try:
-
             order = ShipOrder.objects.select_related(
                 "product",
                 "company",
@@ -2583,7 +2747,6 @@ class ShiprocketCreateOrderAPIView(APIView):
             ).get(id=order_id)
 
         except ShipOrder.DoesNotExist:
-
             return Response(
                 {
                     "success": False,
@@ -2592,76 +2755,192 @@ class ShiprocketCreateOrderAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        product = order.product
+        # -------------------------------
+        # Payment Verification
+        # -------------------------------
+        if (
+            order.payment_method == "PREPAID"
+            and not order.payment_status
+        ):
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "Payment must be verified before "
+                        "admin order confirmation."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT
+            )
+
+        if order.admin_confirmed:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Order is already admin-confirmed."
+                },
+                status=status.HTTP_409_CONFLICT
+            )
+
         company = order.company
         address = order.address
 
-        payload = {
+        # -------------------------------
+        # Get Order Items
+        # -------------------------------
+        order_items = list(
+            order.itemss.select_related("product").all()
+        )
 
+        if not order_items:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Order items not found."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # -------------------------------
+        # Calculate Package Dimensions
+        # Using Shared Package Estimator
+        # -------------------------------
+        package_items = [
+            (item.product, item.quantity)
+            for item in order_items
+        ]
+
+        try:
+            dimensions = calculate_package_dimensions(
+                package_items
+            )
+
+        except (TypeError, ValueError, AttributeError) as e:
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        f"Invalid order package dimensions: {str(e)}"
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        required_dimensions = [
+            "length",
+            "breadth",
+            "height",
+            "weight"
+        ]
+
+        try:
+            if any(
+                float(dimensions[key]) <= 0
+                for key in required_dimensions
+            ):
+                raise ValueError(
+                    "Package dimensions and weight must be greater than zero."
+                )
+
+        except (KeyError, TypeError, ValueError):
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "Order package dimensions and weight "
+                        "must be valid and greater than zero."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # -------------------------------
+        # Prepare Shiprocket Order Items
+        # -------------------------------
+        shiprocket_items = []
+
+        for item in order_items:
+
+            item_product = item.product
+
+            item_payload = {
+                "name": item_product.name,
+                "sku": (
+                    item_product.product_code
+                    or str(item_product.id)
+                ),
+                "units": item.quantity,
+                "selling_price": str(item.price),
+            }
+
+            if item_product.GST_percent is not None:
+                item_payload["tax"] = float(
+                    item_product.GST_percent
+                )
+
+            if item_product.HSN_code:
+                item_payload["hsn"] = item_product.HSN_code
+
+            shiprocket_items.append(item_payload)
+
+        # -------------------------------
+        # Prepare Shiprocket Payload
+        # -------------------------------
+        payload = {
             "order_id": order.order_number,
 
-            "order_date": order.created_at.strftime("%Y-%m-%d %H:%M"),
+            "order_date": order.created_at.strftime(
+                "%Y-%m-%d %H:%M"
+            ),
 
             "pickup_location": company.pickup_location,
 
             "billing_customer_name": address.full_name,
-
             "billing_last_name": "",
 
             "billing_address": address.address_line1,
-
             "billing_address_2": address.address_line2 or "",
 
             "billing_city": address.city,
-
             "billing_pincode": address.pincode,
-
             "billing_state": address.state,
-
             "billing_country": "India",
 
-            "billing_email": order.user.email if order.user else "",
+            "billing_email": (
+                order.user.email if order.user else ""
+            ),
 
             "billing_phone": address.mobile_no,
 
             "shipping_is_billing": True,
 
-            "order_items": [
-                {
-                    "name": product.name,
-                    "sku": product.product_code or str(product.id),
-                    "units": order.quantity,
-                    "selling_price": str(
-                        product.final_price if product.final_price else product.price
-                    )
-                }
-            ],
+            "order_items": shiprocket_items,
 
             "payment_method": order.payment_method,
 
-            "sub_total": str(order.total_amount),
+            "sub_total": str(order.subtotal),
 
-            "length": float(product.length.split()[0]),
+            "shipping_charges": float(order.shipping_charge),
 
-            "breadth": float(product.width.split()[0]),
-
-            "height": float(product.height.split()[0]),
-
-            "weight": float(product.weight.split()[0])
+            **dimensions,
         }
+
+        if order.payment_method == "COD":
+            payload["cod_amount"] = str(order.total_amount)
 
         print("========== Shiprocket Payload ==========")
         print(payload)
 
+        # -------------------------------
+        # Create Shiprocket Order
+        # -------------------------------
         try:
-
             response = ShiprocketService.create_order(payload)
 
             print("========== Shiprocket Response ==========")
             print(response)
 
         except Exception as e:
-
             return Response(
                 {
                     "success": False,
@@ -2670,17 +2949,52 @@ class ShiprocketCreateOrderAPIView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
-        # -------------------------------
-        # Save data if order created
-        # -------------------------------
+        if not isinstance(response, dict):
+            return Response(
+                {
+                    "success": False,
+                    "message": "Invalid response received from Shiprocket."
+                },
+                status=status.HTTP_502_BAD_GATEWAY
+            )
 
-        if response.get("status_code") == 1:
+        # -------------------------------
+        # Check Shiprocket Response
+        # -------------------------------
+        shiprocket_success = (
+            str(response.get("status_code")) == "1"
+            and bool(response.get("shipment_id"))
+        )
 
-            # Update Local Order
+        if not shiprocket_success:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Shiprocket order creation failed.",
+                    "shiprocket_response": response
+                },
+                status=status.HTTP_502_BAD_GATEWAY
+            )
+
+        # -------------------------------
+        # Save Local Order and Shipment
+        # -------------------------------
+        try:
+
             order.status = "CONFIRMED"
-            order.save()
+            order.admin_confirmed = True
+            order.admin_confirmed_at = timezone.now()
+            order.admin_confirmed_by = request.user
 
-            # Create or Update Shipment
+            order.save(
+                update_fields=[
+                    "status",
+                    "admin_confirmed",
+                    "admin_confirmed_at",
+                    "admin_confirmed_by"
+                ]
+            )
+
             shipment, created = Shipment.objects.get_or_create(
                 order=order
             )
@@ -2695,25 +3009,45 @@ class ShiprocketCreateOrderAPIView(APIView):
 
             shipment.awb_code = response.get("awb_code") or ""
 
-            shipment.courier_company = response.get("courier_name") or ""
+            shipment.courier_company = (
+                response.get("courier_name") or ""
+            )
 
             shipment.status = response.get("status") or "NEW"
 
-            if response.get("shipping_charges"):
-                shipment.shipping_charge = response.get("shipping_charges")
+            # Do not overwrite shipment.shipping_charge here.
+            # Keep the customer-facing order shipping charge unchanged.
 
             shipment.save()
 
             print("Shipment Saved Successfully")
-            print("Shipment ID :", shipment.id)
+            print("Shipment ID:", shipment.id)
+
+        except Exception as e:
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "Shiprocket order was created, but local "
+                        "shipment details could not be saved."
+                    ),
+                    "error": str(e),
+                    "shiprocket_response": response
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
         return Response(
             {
                 "success": True,
+                "message": "Shiprocket order created successfully.",
                 "shiprocket_response": response
-            }
+            },
+            status=status.HTTP_201_CREATED
         )
-        
+
+
+
 class ShipmentListAPIView(APIView):
 
     def post(self, request):
@@ -2942,6 +3276,10 @@ class AssignAWBAPIView(APIView):
 
     def post(self, request):
 
+        role_name = getattr(getattr(request.user, "role", None), "role_name", "")
+        if not (request.user.is_staff or request.user.is_superuser or str(role_name).lower() == "admin"):
+            return Response({"success": False, "message": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+
         shipment_id = request.data.get("shipment_id")
 
         # --------------------------------
@@ -2982,6 +3320,9 @@ class AssignAWBAPIView(APIView):
         # Get Order
         # --------------------------------
         order = shipment.order
+
+        if not order.admin_confirmed:
+            return Response({"success": False, "message": "Order must be admin-confirmed before AWB assignment."}, status=status.HTTP_409_CONFLICT)
 
         if not order:
 
@@ -3031,6 +3372,48 @@ class AssignAWBAPIView(APIView):
                 courier_company_id=courier_id
             )
 
+            # A rate quote can become stale before AWB assignment. If the
+            # selected courier is rejected, refresh serviceability for this
+            # exact seller pickup and try the other currently returned options
+            # on the same Shiprocket shipment.
+            fallback_attempts = []
+            if str(response.get("awb_assign_status")) != "1":
+                try:
+                    item_rows = list(order.itemss.select_related("product"))
+                    if item_rows:
+                        package = calculate_package_dimensions(
+                            (row.product, row.quantity) for row in item_rows
+                        )
+                        refreshed = ShiprocketService.check_serviceability(
+                            pickup_pincode=order.company.pincode,
+                            delivery_pincode=order.address.pincode,
+                            weight=package["weight"], length=package["length"],
+                            breadth=package["breadth"], height=package["height"],
+                            cod=(order.payment_method == "COD"),
+                        )
+                        couriers = (refreshed.get("data") or {}).get("available_courier_companies") or []
+                        for option in couriers:
+                            candidate_id = option.get("courier_company_id")
+                            if not candidate_id or str(candidate_id) == str(courier_id):
+                                continue
+                            candidate_response = ShiprocketService.assign_awb(
+                                shipment_id=shipment_id,
+                                courier_company_id=candidate_id,
+                            )
+                            fallback_attempts.append({
+                                "courier_id": candidate_id,
+                                "courier_name": option.get("courier_name"),
+                                "response": candidate_response,
+                            })
+                            if str(candidate_response.get("awb_assign_status")) == "1":
+                                response = candidate_response
+                                courier_id = candidate_id
+                                order.courier_id = candidate_id
+                                order.courier_name = option.get("courier_name") or order.courier_name
+                                break
+                except Exception as fallback_error:
+                    fallback_attempts.append({"error": str(fallback_error)})
+
             print("========================================")
             print("        SHIPROCKET ASSIGN AWB")
             print("========================================")
@@ -3043,7 +3426,7 @@ class AssignAWBAPIView(APIView):
             # Check AWB Assignment Status
             # --------------------------------
 
-            if response.get("awb_assign_status") == 1:
+            if str(response.get("awb_assign_status")) == "1":
 
                 data = response.get(
                     "response",
@@ -3227,7 +3610,8 @@ class AssignAWBAPIView(APIView):
                         order.courier_name
                     ),
 
-                    "data": response
+                    "data": response,
+                    "fallback_attempts": fallback_attempts,
                 },
 
                 status=status.HTTP_400_BAD_REQUEST

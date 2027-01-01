@@ -19,11 +19,8 @@ class ShiprocketService:
 
         response = requests.post(url, json=payload)
 
-        print("Status Code:", response.status_code)
-        print("Response:", response.text)
-
         if response.status_code != 200:
-            raise Exception(f"Shiprocket Login Failed: {response.text}")
+            raise Exception(f"Shiprocket Login Failed with HTTP {response.status_code}")
 
         return response.json()["token"]
 

@@ -2,7 +2,7 @@
 
 > **Single source of truth.** Read this + `CHANGES.md` before any task; open source files only for the area you touch.
 > Update this file when architecture/behaviour changes (see "Maintenance rules" at the bottom).
-> Last full review: 2026-12-18 (read-only audit, no code changed). Findings: `AUDIT.md`.
+> Last architecture review: 2026-12-18. Verification pass: 2026-12-19 (no application code changed). Findings and check limits: `AUDIT.md`.
 
 ## 1. What this is
 Django 5.2 + Django REST Framework **JSON API backend** (no frontend in repo) for **QNX Mart B2B**, a multi-vendor marketplace:
@@ -43,14 +43,14 @@ Docker: `Dockerfile` + `docker-compose.yml` exist but are inconsistent (compose 
 - **Notifications:** FCM (`battery_manegement/firebase.py`, `send_fcm_notification`), WhatsApp via WATI (`*/whatsapp.py` in admin_profile, olx, payment, real_estate).
 - **Money:** Razorpay order → client pays → server verifies signature with `client.utility.verify_payment_signature` (admin_profile, AI, company, olx, payment, product views).
 - Large "god" view files: `shiprocket/views.py` (9.4k lines), `real_estate/views.py`, `product/views.py`, `olx/views.py` (4.3–4.7k each), `payment/views.py` (2.8k), `company/views.py` (2.2k). Contain big commented-out legacy blocks — ignore them.
-- Tests: effectively none (1 test fn in repo).
+- Tests: effectively none (1 test fn in repo). The 2026-12-19 compile and Django system checks passed; migration-history and database behaviour remain unverified because local MySQL was unreachable.
 
 ## 4. App map (URL prefix → app → purpose → key models)
 | Prefix | App | Purpose | Key models |
 |---|---|---|---|
 | `accounts/` | accounts | Email-OTP registration, login (username or email), refresh, forgot/reset password, profile, delete account, Instagram reels, FCM token test | `User`, `EmailOTP`, `InstagramReel`, `FCMToken` |
 | `admin_profile/` | admin_profile | Roles CRUD, staff admin accounts+login+OTP, image uploads (banners), customer subscription plans/payments, nearby-places (Google), WhatsApp | `admin_Role`, `UserAdmin`, `OTP`, `UploadImage`, `CustomerSubscription*` |
-| `company/` | company | Company profile, registration payment (Razorpay), listing/counts, suppliers, soft delete/restore, Shiprocket pickup helper | `Company`, `CompanyImage`, `CompanyPayment`, `suppliers` |
+| `company/` | company | Company profile, registration payment (Razorpay), Shiprocket pickup registration during company creation with a retry validation endpoint, listing/counts, suppliers, soft delete/restore | `Company`, `CompanyImage`, `CompanyPayment`, `suppliers` |
 | `product/` | product | Categories/sub-cats/brands/units, product CRUD + admin approve/reject, **update-request approval flow**, variants, images/videos, search/history/favorites/recently viewed, referral links, **boosting plans** (paid) | `Product`, `ProductVariant`, `ProductUpdateRequest`, `ProductBoosting(Plan)`, `Category/SubCategory/Brand/Unit` |
 | `state/` | state | Geo hierarchy State→District→Taluka→Village + Shiprocket pincode service | `State/District/Taluka/Village` |
 | `offer/` | offer | Offers/discounts and auto-filter | `Offer` |
@@ -76,9 +76,9 @@ Duplication to know about: `AI/llm/` and `AI/Documents/llm/` are identical copie
 
 ## 5. Core business flows
 1. **Customer sign-up:** `accounts/send-otp` (email OTP, 5-min expiry in model) → `verify-otp` (marks `EmailOTP.is_verified`) → `register` (requires verified OTP; creates User; emails a welcome mail) → `login` (username or email; returns access+refresh; optional `fcm_token` saved).
-2. **Company onboarding:** create company (`company/…`) → Razorpay registration payment (`COMPANY_REGISTRATION_AMOUNT`, verify signature) → agreement (`agreement/…` PDF, admin approval sets `is_agreement_approved`) → can add products.
+2. **Company onboarding:** create company (`company/company/create/`, including pickup latitude/longitude) registers the pickup address with Shiprocket and returns its pickup nickname → Razorpay registration payment (`COMPANY_REGISTRATION_AMOUNT`, verify signature) → agreement (`agreement/…` PDF, admin approval sets `is_agreement_approved`) → can add products. If Shiprocket rejects the pickup address, company creation returns its `company_id` and `/company/pickup/validate/` is used to retry after correcting details. For later pickup edits, `company/company/update/` registers changed details under a deterministic new nickname because the public Shiprocket pickup API doesn't expose editing an existing record; repeating the same update reuses that nickname. Payment verification reuses the saved active nickname; pickup-to-buyer courier serviceability is checked at checkout for each destination.
 3. **Product lifecycle:** company creates `Product` (status `pending`) → admin `ApproveProduct`/`Reject` (email to company) → active in catalog. Edits to approved products go through `ProductUpdateRequest` (pending → approve applies `updated_data`). Expiry command deactivates expired products. Optional paid **boosting**.
-4. **Order & shipping:** cart → address → `Order`(+items; COD or online) → Shiprocket `ShipOrder`/shipment (label, manifest, pickup, track) → Shiprocket webhook updates status → returns/replacements flows.
+4. **Order & shipping:** cart → address → checkout/order records. Multi-company checkout creates one child `ShipOrder` per company/pickup. PREPAID payment is verified through Razorpay before admin review; COD skips payment. An authenticated admin/staff member confirms each child through the existing Shiprocket order-creation action, then AWB assignment is permitted. No Shiprocket order/AWB is created before admin confirmation. Labels, manifest, pickup and tracking follow; Shiprocket webhook updates status → returns/replacements flows. Admin rejection/refund handling remains a follow-up requirement.
 5. **Commission:** on DELIVERED, `commission` credits company wallet (net), platform wallet (commission) and, if referred, marketing-partner wallet; wallet transactions are CREDIT/DEBIT ledgers; uses `select_for_update` in `transaction.atomic`.
 6. **Marketing partners:** register via enquiry flow → admin approves/rejects → agreement + bank details → referral links on products/properties/enquiries → commission.
 7. **Bazaar (OLX):** user posts `BazaarListing` (plan/payment, expiry, renewal) → buyers enquire/chat; paid communication credits gate contact reveal; `contact_info_filter` strips phone/email from chat when not entitled.

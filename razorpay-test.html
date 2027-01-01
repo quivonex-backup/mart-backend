@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QNX Mart Razorpay Test</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <style>
+    body { max-width: 560px; margin: 40px auto; padding: 0 16px; font: 16px Arial, sans-serif; }
+    label { display: block; margin-top: 16px; }
+    input { box-sizing: border-box; width: 100%; padding: 10px; margin-top: 6px; }
+    button { margin-top: 20px; padding: 10px 16px; cursor: pointer; }
+    pre { white-space: pre-wrap; background: #f4f4f4; padding: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Razorpay test payment</h1>
+
+  <label>
+    API base URL
+    <input id="apiBase" value="http://127.0.0.1:8000">
+  </label>
+
+  <label>
+    Checkout ID
+    <input id="checkoutId" type="number" value="2">
+  </label>
+
+  <label>
+    Access token
+    <input id="accessToken" type="password" autocomplete="off"
+           placeholder="Paste the access_token from login">
+  </label>
+
+  <button id="payButton">Pay checkout</button>
+  <pre id="result">Ready.</pre>
+
+  <script>
+    const result = document.getElementById("result");
+    const payButton = document.getElementById("payButton");
+
+    async function postJson(url, token, body) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.message || data.detail || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    payButton.addEventListener("click", async () => {
+      const apiBase = document.getElementById("apiBase").value.trim().replace(/\/+$/, "");
+      const checkoutId = Number(document.getElementById("checkoutId").value);
+      const token = document.getElementById("accessToken").value.trim();
+
+      if (!checkoutId || !token) {
+        result.textContent = "Enter a checkout ID and access token.";
+        return;
+      }
+
+      payButton.disabled = true;
+
+      try {
+        result.textContent = "Creating Razorpay order…";
+
+        const created = await postJson(
+          `${apiBase}/payment/razorpay/create-order/`,
+          token,
+          { checkout_id: checkoutId }
+        );
+
+        const order = created.data;
+        if (!order.key_id || !order.razorpay_order_id) {
+          throw new Error("Create-order response is missing Razorpay fields.");
+        }
+        if (!order.key_id.startsWith("rzp_test_")) {
+          throw new Error("The server returned a live Razorpay key. Stopping before payment.");
+        }
+
+        result.textContent =
+          `Razorpay order created: ${order.amount_rupees} ${order.currency}. Opening Checkout…`;
+
+        const checkout = new Razorpay({
+          key: order.key_id,
+          amount: order.amount,
+          currency: order.currency,
+          name: "QNX Mart",
+          description: `Checkout ${checkoutId}`,
+          order_id: order.razorpay_order_id,
+
+          handler: async function (paymentResult) {
+            try {
+              result.textContent = "Payment received. Verifying with backend…";
+
+              const verified = await postJson(
+                `${apiBase}/payment/razorpay/verify-payment/`,
+                token,
+                {
+                  checkout_id: checkoutId,
+                  razorpay_order_id: paymentResult.razorpay_order_id,
+                  razorpay_payment_id: paymentResult.razorpay_payment_id,
+                  razorpay_signature: paymentResult.razorpay_signature
+                }
+              );
+
+              result.textContent = JSON.stringify(verified, null, 2);
+            } catch (error) {
+              result.textContent = `Verification error: ${error.message}`;
+            } finally {
+              payButton.disabled = false;
+            }
+          },
+
+          modal: {
+            ondismiss: function () {
+              result.textContent = "Payment window closed. Checkout remains unpaid.";
+              payButton.disabled = false;
+            }
+          }
+        });
+
+        checkout.on("payment.failed", function (failure) {
+          result.textContent = JSON.stringify(failure.error || failure, null, 2);
+          payButton.disabled = false;
+        });
+
+        checkout.open();
+      } catch (error) {
+        result.textContent = `Error: ${error.message}`;
+        payButton.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
