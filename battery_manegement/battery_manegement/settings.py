@@ -440,6 +440,12 @@ RAZORPAY_KEY_SECRET = os.getenv(
     "RAZORPAY_KEY_SECRET", ""
 )
 
+# Secret configured for the webhook in the Razorpay dashboard. The webhook
+# endpoint refuses all requests (503) while this is empty.
+RAZORPAY_WEBHOOK_SECRET = os.getenv(
+    "RAZORPAY_WEBHOOK_SECRET", ""
+)
+
 COMPANY_REGISTRATION_AMOUNT = int(
     os.getenv("COMPANY_REGISTRATION_AMOUNT", "100")
 )
