@@ -327,25 +327,20 @@ class AddressUpdateView(APIView):
 from .services.shiprocket import get_shiprocket_token,calculate_shipping_rate,select_recommended_courier,create_order,assign_courier,schedule_pickup,generate_label,track_order,cancel_order
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, authentication_classes, throttle_classes
+from shiprocket.throttles import ShippingRateThrottle
 from rest_framework.permissions import AllowAny
 from .models import Product, Company, Address
 from .utils import parse_number, parse_weight
-
-
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def test_shiprocket(request):   
-    data = get_shiprocket_token()
-    return Response(data)
-
 
 
 from collections import defaultdict
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@authentication_classes([JWTAuthentication])
+@permission_classes([IsAuthenticated])
+@throttle_classes([ShippingRateThrottle])
 def get_shipping_rates(request):
 
     data = request.data
@@ -362,7 +357,7 @@ def get_shipping_rates(request):
         return Response({"error": "Products not found"}, status=404)
 
     try:
-        address = Address.objects.get(id=address_id)
+        address = Address.objects.get(id=address_id, user=request.user)
     except Address.DoesNotExist:
         return Response({"error": "Address not found"}, status=404)
 
@@ -391,7 +386,7 @@ def get_shipping_rates(request):
             total_weight += parse_weight(product.weight)
             total_declared_value += float(product.final_price or product.price or 0)
 
-            max_length = max(max_length, parse_number(product.lenghts, 10))
+            max_length = max(max_length, parse_number(product.length, 10))
             max_width = max(max_width, parse_number(product.width, 10))
             total_height += parse_number(product.height, 5)
 
@@ -597,7 +592,7 @@ def create_full_shiprocket_order(request):
         "sub_total": sub_total,
         "shipping_charges": gst_amount,
 
-        "length": get_numeric_value(product.lenghts, 10),
+        "length": get_numeric_value(product.length, 10),
         "breadth": get_numeric_value(product.width, 10),
         "height": get_numeric_value(product.height, 10),
         "weight": get_numeric_value(product.weight, 0.5),

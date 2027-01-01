@@ -1,15 +1,28 @@
+import logging
+
 import requests
 from django.conf import settings
+from django.core.cache import cache
+
+logger = logging.getLogger(__name__)
+
+REQUEST_TIMEOUT = 30
+TOKEN_CACHE_KEY = "shiprocket_api_token"
+TOKEN_CACHE_SECONDS = 6 * 60 * 60
 
 
 class ShiprocketService:
     BASE_URL = "https://apiv2.shiprocket.in/v1/external"
 
     # ==========================================
-    # Get Authentication Token
+    # Get Authentication Token (cached)
     # ==========================================
     @staticmethod
-    def get_token():
+    def get_token(force_refresh=False):
+        token = None if force_refresh else cache.get(TOKEN_CACHE_KEY)
+        if token:
+            return token
+
         url = f"{ShiprocketService.BASE_URL}/auth/login"
 
         payload = {
@@ -17,12 +30,14 @@ class ShiprocketService:
             "password": settings.SHIPROCKET_PASSWORD,
         }
 
-        response = requests.post(url, json=payload)
+        response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
 
         if response.status_code != 200:
             raise Exception(f"Shiprocket Login Failed with HTTP {response.status_code}")
 
-        return response.json()["token"]
+        token = response.json()["token"]
+        cache.set(TOKEN_CACHE_KEY, token, timeout=TOKEN_CACHE_SECONDS)
+        return token
 
     # ==========================================
     # Common Headers
@@ -66,51 +81,13 @@ class ShiprocketService:
             url,
             headers=ShiprocketService.get_headers(),
             params=params,
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
 
         return response.json()
 
-    # ==========================================
-    # Create Order
-    # ==========================================
-    @staticmethod
-    def create_order(payload):
-
-        url = f"{ShiprocketService.BASE_URL}/orders/create/adhoc"
-
-        try:
-
-            response = requests.post(
-                url,
-                json=payload,
-                headers=ShiprocketService.get_headers(),
-            )
-
-            print("========== Shiprocket Create Order Response ==========")
-            print("Status:", response.status_code)
-            print("Body:", response.text)
-
-
-            if response.status_code not in [200, 201]:
-
-                return {
-                    "success": False,
-                    "status_code": response.status_code,
-                    "error": response.text
-                }
-
-
-            return response.json()
-
-
-        except Exception as e:
-
-            return {
-                "success": False,
-                "error": str(e)
-            }
     # ==========================================
     # Assign AWB
     # ==========================================
@@ -147,7 +124,6 @@ class ShiprocketService:
         print("========================================")
         print("URL     :", url)
         print("Payload :", payload)
-        print("Headers :", headers)
         print("========================================")
 
         # --------------------------------
@@ -201,6 +177,7 @@ class ShiprocketService:
                 url,
                 json=payload,
                 headers=ShiprocketService.get_headers(),
+                timeout=REQUEST_TIMEOUT,
             )
 
             response.raise_for_status()
@@ -223,6 +200,7 @@ class ShiprocketService:
             url,
             json=payload,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -243,6 +221,7 @@ class ShiprocketService:
         response = requests.get(
             url,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -265,6 +244,7 @@ class ShiprocketService:
             url,
             json=payload,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -287,6 +267,7 @@ class ShiprocketService:
             url,
             json=payload,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -346,7 +327,8 @@ class ShiprocketService:
         response = requests.post(
             url,
             headers=headers,
-            json=payload
+            json=payload,
+            timeout=REQUEST_TIMEOUT,
         )
 
         print("Status Code :", response.status_code)
@@ -372,6 +354,7 @@ class ShiprocketService:
             url,
             json=payload,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -394,6 +377,7 @@ class ShiprocketService:
             url,
             json=payload,
             headers=ShiprocketService.get_headers(),
+            timeout=REQUEST_TIMEOUT,
         )
 
         response.raise_for_status()
@@ -416,8 +400,7 @@ class ShiprocketService:
             timeout=30
         )
 
-        print("CREATE ORDER STATUS:", response.status_code)
-        print("CREATE ORDER RESPONSE:", response.text)
+        logger.info("Shiprocket create order HTTP %s", response.status_code)
 
         try:
             return response.json()

@@ -79,6 +79,8 @@ class ShipOrder(models.Model):
 
     payment_status = models.BooleanField(default=False)
     admin_confirmed = models.BooleanField(default=False)
+    # True while this order holds product stock taken at checkout.
+    stock_reserved = models.BooleanField(default=False)
     admin_confirmed_at = models.DateTimeField(null=True, blank=True)
     admin_confirmed_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,

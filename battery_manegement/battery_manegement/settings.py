@@ -1,6 +1,7 @@
 
 import os
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -463,6 +464,13 @@ SHIPROCKET_BASE_URL = os.getenv(
 
 SHIPROCKET_WEBHOOK_TOKEN = os.getenv(
     "SHIPROCKET_WEBHOOK_TOKEN", ""
+)
+
+# When the quoted courier fails at AWB assignment, a replacement surface
+# courier may cost at most this many rupees more than the shipping charge
+# the buyer paid. 0 = never dearer than the buyer-paid charge.
+SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE = Decimal(
+    os.getenv("SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE", "0")
 )
 
 
