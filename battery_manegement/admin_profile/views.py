@@ -6,6 +6,10 @@ from django.contrib.auth import get_user_model # type: ignore
 from rest_framework_simplejwt.tokens import RefreshToken # type: ignore
 from .models import UserAdmin
 from .serializers import UserAdminSerializer
+from django.db import transaction
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from .permissions import IsPlatformAdmin
+from .services import AdminAccountConflict, get_or_create_account
 from django.core.mail import send_mail # type: ignore
 from random import randint
 from django.utils import timezone # type: ignore
@@ -98,6 +102,10 @@ from .serializers import UserAdminSerializer
 
 
 class UserAdminCreateAPIView(APIView):
+    # Only an existing admin may create admins. For the very first admin use
+    # `python manage.py shell` (see PROJECT_MAIN.md).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -109,7 +117,15 @@ class UserAdminCreateAPIView(APIView):
                 "errors": serializer.errors
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer.save()
+        try:
+            with transaction.atomic():
+                new_admin = serializer.save()
+                get_or_create_account(new_admin)
+        except AdminAccountConflict as exc:
+            return Response({
+                "status": False,
+                "message": str(exc)
+            }, status=status.HTTP_409_CONFLICT)
 
         return Response({
             "status": True,
@@ -224,7 +240,17 @@ class UserAdminLoginAPIView(APIView):
                 "message": "Invalid password"
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        refresh = RefreshToken.for_user(user)
+        # Tokens are resolved against accounts.User, so issue the token for
+        # the account this admin acts as (not for the UserAdmin row itself).
+        try:
+            account = get_or_create_account(user)
+        except AdminAccountConflict as exc:
+            return Response({
+                "status": False,
+                "message": str(exc) + " Ask the developer to resolve it."
+            }, status=status.HTTP_409_CONFLICT)
+
+        refresh = RefreshToken.for_user(account)
 
         return Response({
             "status": True,
@@ -235,6 +261,7 @@ class UserAdminLoginAPIView(APIView):
             },
             "user": {
                 "id": user.id,
+                "account_user_id": account.id,
                 "username": user.username,
                 "name": user.name,
                 "email": user.email,

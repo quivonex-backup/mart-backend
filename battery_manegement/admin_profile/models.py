@@ -1,4 +1,5 @@
 # models.py
+from django.conf import settings
 from django.db import models
 from django.contrib.auth.hashers import make_password, check_password
 from django.utils import timezone
@@ -43,6 +44,13 @@ class UserAdmin(models.Model):
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # The accounts.User this admin acts as in the API. JWTAuthentication looks
+    # tokens up in AUTH_USER_MODEL, so admin tokens are issued for this user.
+    account = models.OneToOneField(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="admin_profile",
+    )
 
     def set_password(self, raw_password, save=True):
         self.password = make_password(raw_password)

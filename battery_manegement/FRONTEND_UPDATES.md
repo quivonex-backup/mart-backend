@@ -94,6 +94,11 @@ Cancelling a paid PREPAID order does **not** refund automatically. Add a *Refund
 - Orders in status `CANCELLED` **or `RETURNED`** can be refunded (a returned order is one whose goods came back after delivery). Refunding a delivered-then-returned order also takes back the company / partner / platform commission automatically once the refund is processed; a company wallet can then show a negative balance if it was already paid out — show it as-is.
 - Buyer side: show a cancelled paid order as "Refund pending" until an admin refunds it; there is no buyer API for refund status yet.
 
+### 3.5 Admin login and creating admins (Flutter admin / admin panel)
+- `POST /admin_profile/admin/login/` — same request and response, plus `user.account_user_id`. The access/refresh tokens now belong to the admin's own account, so admin-only endpoints (AI cleanup, refunds, Shiprocket admin, commission webhook) accept them. **Everyone must log in again after the server update**; old tokens will be rejected or mis-resolved. If login returns **409**, the admin's email is also used by a customer account: tell the developer.
+- Admins with a role other than `Admin` can still log in but are not treated as platform admins (they will get 403 on admin-only endpoints).
+- `POST /admin_profile/admin/create/` now needs `Authorization: Bearer <admin access token>` (401/403 otherwise; 409 if the email belongs to a customer). Send the token from the logged-in admin.
+
 ## 4. Things that did NOT change
 `multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
 
