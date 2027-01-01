@@ -88,6 +88,14 @@ def handle_event(event, payload):
         else:
             already_marked = False
 
+        if payment.checkout_id and not payment.checkout.orders.exclude(status="CANCELLED").exists():
+            # Paid after the checkout was cancelled/expired: money taken, no
+            # live order. There is no refund flow yet, so flag it loudly.
+            logger.error(
+                "Razorpay payment %s captured for CANCELLED checkout %s: refund needed.",
+                razorpay_payment_id, payment.checkout.checkout_number,
+            )
+
         payment.razorpay_payment_id = razorpay_payment_id
         payment.status = "success"
         payment.payment_method = entity.get("method") or payment.payment_method or ""
@@ -102,4 +110,13 @@ def handle_event(event, payload):
         else:
             type(payment.order).objects.filter(pk=payment.order_id).update(payment_status=True)
 
-        return "already recorded" if already_marked else "payment recorded"
+        order_ids = (
+            list(payment.checkout.orders.values_list("id", flat=True))
+            if payment.checkout_id else [payment.order_id]
+        )
+
+    # Outside the lock/transaction; never raises, payment is already saved.
+    from shiprocket.auto_create import auto_create_after_payment
+    auto_create_after_payment(order_ids)
+
+    return "already recorded" if already_marked else "payment recorded"

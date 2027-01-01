@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory
@@ -12,7 +13,7 @@ from order.models import Address
 from payment.models import RazorpayPayment
 from payment.views import RazorpayWebhookAPIView
 from product.models import Product
-from shiprocket.models import ShipCheckout, ShipOrder
+from shiprocket.models import ShipCheckout, ShipOrder, ShipOrderItem, Shipment
 
 SECRET = "whsec_test_secret"
 
@@ -127,3 +128,29 @@ class RazorpayWebhookTests(TestCase):
 
     def test_unrelated_event_is_acknowledged(self):
         self.assertEqual(self.post("refund.created", {}).status_code, 200)
+
+    @override_settings(SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True)
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_webhook_payment_creates_shiprocket_orders_when_enabled(self, create_order):
+        create_order.side_effect = [
+            {"status_code": 1, "order_id": 1, "shipment_id": "SR-1"},
+            {"status_code": 1, "order_id": 2, "shipment_id": "SR-2"},
+        ]
+        product = self.orders[0].product
+        Product.objects.filter(pk=product.pk).update(weight="1", length="10", width="10", height="10")
+        for order in self.orders:
+            ShipOrderItem.objects.create(order=order, product=product, quantity=1,
+                                         price=Decimal("10"), total=Decimal("10"))
+
+        self.post("payment.captured", self.captured())
+        self.post("order.paid", self.captured())  # replay must not create again
+
+        self.assertEqual(Shipment.objects.count(), 2)
+        self.assertEqual(create_order.call_count, 2)
+        self.assertTrue(all(o.admin_confirmed for o in ShipOrder.objects.filter(checkout=self.checkout)))
+
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_webhook_does_not_create_shiprocket_orders_by_default(self, create_order):
+        self.post("payment.captured", self.captured())
+        create_order.assert_not_called()
+

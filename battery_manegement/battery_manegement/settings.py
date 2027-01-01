@@ -472,6 +472,19 @@ SHIPROCKET_WEBHOOK_TOKEN = os.getenv(
     "SHIPROCKET_WEBHOOK_TOKEN", ""
 )
 
+# When True, a PREPAID order creates its Shiprocket order automatically as
+# soon as payment is confirmed (verify-payment or the Razorpay webhook).
+# AWB assignment and COD confirmation stay admin steps.
+SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT = os.getenv(
+    "SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT", "False"
+).lower() in ("1", "true", "yes")
+
+# Unpaid PREPAID checkouts older than this are cancelled (stock released) by
+# `manage.py expire_unpaid_checkouts`.
+SHIPROCKET_UNPAID_CHECKOUT_EXPIRY_MINUTES = int(
+    os.getenv("SHIPROCKET_UNPAID_CHECKOUT_EXPIRY_MINUTES", "60")
+)
+
 # When the quoted courier fails at AWB assignment, a replacement surface
 # courier may cost at most this many rupees more than the shipping charge
 # the buyer paid. 0 = never dearer than the buyer-paid charge.

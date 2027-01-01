@@ -291,6 +291,11 @@ class CreateRazorpayOrderAPIView(APIView):
             ship_order = checkout.orders.order_by("id").first()
             if ship_order is None:
                 return Response({"success": False, "message": "Checkout has no orders."}, status=status.HTTP_400_BAD_REQUEST)
+            if not checkout.payment_status and not checkout.orders.exclude(status="CANCELLED").exists():
+                return Response(
+                    {"success": False, "message": "This checkout has expired or was cancelled. Please place the order again."},
+                    status=status.HTTP_409_CONFLICT,
+                )
             amount = checkout.total_amount
             try:
                 payment = checkout.razorpay_payment
@@ -987,14 +992,24 @@ class VerifyRazorpayPaymentAPIView(APIView):
                 locked_order.payment_status = True
                 locked_order.save(update_fields=["payment_status", "updated_at"])
 
-        # Shipment creation is a separate admin-confirmation step.
+        # Shipment creation is a separate admin-confirmation step, unless
+        # SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT is on (PREPAID only).
         try:
             orders_to_ship = list(checkout.orders.all()) if checkout else [ship_order]
+            from shiprocket.auto_create import auto_create_after_payment
+            auto_created = set(auto_create_after_payment([c.id for c in orders_to_ship]))
             shipping_results = [{
                 "order_number": child.order_number,
-                "success": False,
-                "stage": "AWAITING_ADMIN_CONFIRMATION",
-                "message": "Payment verified. Awaiting admin order confirmation before Shiprocket processing.",
+                "success": child.id in auto_created,
+                "stage": (
+                    "SHIPROCKET_ORDER_CREATED" if child.id in auto_created
+                    else "AWAITING_ADMIN_CONFIRMATION"
+                ),
+                "message": (
+                    "Payment verified. Shiprocket order created; courier (AWB) assignment pending."
+                    if child.id in auto_created
+                    else "Payment verified. Awaiting admin order confirmation before Shiprocket processing."
+                ),
             } for child in orders_to_ship]
         except Exception:
             logger.exception(

@@ -2788,316 +2788,327 @@ class ShiprocketCreateOrderAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # -------------------------------
-        # Payment Verification
-        # -------------------------------
-        if (
-            order.payment_method == "PREPAID"
-            and not order.payment_status
-        ):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Payment must be verified before "
-                        "admin order confirmation."
-                    )
-                },
-                status=status.HTTP_409_CONFLICT
-            )
+        return create_shiprocket_order_for_order(order, request.user)
 
-        if order.admin_confirmed:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Order is already admin-confirmed."
-                },
-                status=status.HTTP_409_CONFLICT
-            )
 
-        if Shipment.objects.filter(
-            order=order
-        ).exclude(shipment_id__isnull=True).exclude(shipment_id="").exists():
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "A Shiprocket shipment already exists for this "
-                        "order. Reconcile it instead of creating another."
-                    )
-                },
-                status=status.HTTP_409_CONFLICT
-            )
+def create_shiprocket_order_for_order(order, confirmed_by=None):
+    """Create the Shiprocket order for a locked ShipOrder and mark it confirmed.
 
-        company = order.company
-        address = order.address
-
-        # -------------------------------
-        # Get Order Items
-        # -------------------------------
-        order_items = list(
-            order.itemss.select_related("product").all()
-        )
-
-        if not order_items:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Order items not found."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # -------------------------------
-        # Calculate Package Dimensions
-        # Using Shared Package Estimator
-        # -------------------------------
-        package_items = [
-            (item.product, item.quantity)
-            for item in order_items
-        ]
-
-        try:
-            dimensions = calculate_package_dimensions(
-                package_items
-            )
-
-        except (TypeError, ValueError, AttributeError) as e:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        f"Invalid order package dimensions: {str(e)}"
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        required_dimensions = [
-            "length",
-            "breadth",
-            "height",
-            "weight"
-        ]
-
-        try:
-            if any(
-                float(dimensions[key]) <= 0
-                for key in required_dimensions
-            ):
-                raise ValueError(
-                    "Package dimensions and weight must be greater than zero."
-                )
-
-        except (KeyError, TypeError, ValueError):
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Order package dimensions and weight "
-                        "must be valid and greater than zero."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # -------------------------------
-        # Prepare Shiprocket Order Items
-        # -------------------------------
-        shiprocket_items = []
-
-        for item in order_items:
-
-            item_product = item.product
-
-            item_payload = {
-                "name": item_product.name,
-                "sku": (
-                    item_product.product_code
-                    or str(item_product.id)
-                ),
-                "units": item.quantity,
-                "selling_price": str(item.price),
-            }
-
-            if item_product.GST_percent is not None:
-                item_payload["tax"] = float(
-                    item_product.GST_percent
-                )
-
-            if item_product.HSN_code:
-                item_payload["hsn"] = item_product.HSN_code
-
-            shiprocket_items.append(item_payload)
-
-        # -------------------------------
-        # Prepare Shiprocket Payload
-        # -------------------------------
-        payload = {
-            "order_id": order.order_number,
-
-            "order_date": timezone.localtime(
-                order.created_at
-            ).strftime(
-                "%Y-%m-%d %H:%M"
-            ),
-
-            "pickup_location": company.pickup_location,
-
-            "billing_customer_name": address.full_name,
-            "billing_last_name": "",
-
-            "billing_address": address.address_line1,
-            "billing_address_2": address.address_line2 or "",
-
-            "billing_city": address.city,
-            "billing_pincode": address.pincode,
-            "billing_state": address.state,
-            "billing_country": "India",
-
-            "billing_email": (
-                order.user.email if order.user else ""
-            ),
-
-            "billing_phone": address.mobile_no,
-
-            "shipping_is_billing": True,
-
-            "order_items": shiprocket_items,
-
-            "payment_method": order.payment_method,
-
-            "sub_total": str(order.subtotal),
-
-            "shipping_charges": float(order.shipping_charge),
-
-            **dimensions,
-        }
-
-        if order.payment_method == "COD":
-            payload["cod_amount"] = str(order.total_amount)
-
-        # Do not log the payload: it holds the buyer's name, phone and address.
-        logger.info("Creating Shiprocket order %s", order.order_number)
-
-        # -------------------------------
-        # Create Shiprocket Order
-        # -------------------------------
-        try:
-            response = ShiprocketService.create_order(payload)
-
-            logger.info(
-                "Shiprocket create-order result for %s: status_code=%s shipment_id=%s",
-                order.order_number,
-                response.get("status_code") if isinstance(response, dict) else None,
-                response.get("shipment_id") if isinstance(response, dict) else None,
-            )
-
-        except Exception as e:
-            return Response(
-                {
-                    "success": False,
-                    "message": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-        if not isinstance(response, dict):
-            return Response(
-                {
-                    "success": False,
-                    "message": "Invalid response received from Shiprocket."
-                },
-                status=status.HTTP_502_BAD_GATEWAY
-            )
-
-        # -------------------------------
-        # Check Shiprocket Response
-        # -------------------------------
-        shiprocket_success = (
-            str(response.get("status_code")) == "1"
-            and bool(response.get("shipment_id"))
-        )
-
-        if not shiprocket_success:
-            return Response(
-                {
-                    "success": False,
-                    "message": "Shiprocket order creation failed.",
-                    "shiprocket_response": response
-                },
-                status=status.HTTP_502_BAD_GATEWAY
-            )
-
-        # -------------------------------
-        # Save Local Order and Shipment
-        # -------------------------------
-        try:
-
-            order.status = "CONFIRMED"
-            order.admin_confirmed = True
-            order.admin_confirmed_at = timezone.now()
-            order.admin_confirmed_by = request.user
-
-            order.save(
-                update_fields=[
-                    "status",
-                    "admin_confirmed",
-                    "admin_confirmed_at",
-                    "admin_confirmed_by"
-                ]
-            )
-
-            shipment, created = Shipment.objects.get_or_create(
-                order=order
-            )
-
-            shipment.shiprocket_order_id = str(
-                response.get("order_id", "")
-            )
-
-            shipment.shipment_id = str(
-                response.get("shipment_id", "")
-            )
-
-            shipment.awb_code = response.get("awb_code") or ""
-
-            shipment.courier_company = (
-                response.get("courier_name") or ""
-            )
-
-            shipment.status = response.get("status") or "NEW"
-
-            # Do not overwrite shipment.shipping_charge here.
-            # Keep the customer-facing order shipping charge unchanged.
-
-            shipment.save()
-
-            print("Shipment Saved Successfully")
-            print("Shipment ID:", shipment.id)
-
-        except Exception as e:
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Shiprocket order was created, but local "
-                        "shipment details could not be saved."
-                    ),
-                    "error": str(e),
-                    "shiprocket_response": response
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
+    Shared by the admin endpoint (``confirmed_by`` = the admin) and the
+    automatic PREPAID flow after payment (``confirmed_by`` = None). The caller
+    must hold ``select_for_update`` on ``order`` inside a transaction.
+    Returns a DRF Response: 201 on success, otherwise an error response.
+    """
+    # -------------------------------
+    # Payment Verification
+    # -------------------------------
+    if (
+        order.payment_method == "PREPAID"
+        and not order.payment_status
+    ):
         return Response(
             {
-                "success": True,
-                "message": "Shiprocket order created successfully.",
+                "success": False,
+                "message": (
+                    "Payment must be verified before "
+                    "admin order confirmation."
+                )
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    if order.admin_confirmed:
+        return Response(
+            {
+                "success": False,
+                "message": "Order is already admin-confirmed."
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    if Shipment.objects.filter(
+        order=order
+    ).exclude(shipment_id__isnull=True).exclude(shipment_id="").exists():
+        return Response(
+            {
+                "success": False,
+                "message": (
+                    "A Shiprocket shipment already exists for this "
+                    "order. Reconcile it instead of creating another."
+                )
+            },
+            status=status.HTTP_409_CONFLICT
+        )
+
+    company = order.company
+    address = order.address
+
+    # -------------------------------
+    # Get Order Items
+    # -------------------------------
+    order_items = list(
+        order.itemss.select_related("product").all()
+    )
+
+    if not order_items:
+        return Response(
+            {
+                "success": False,
+                "message": "Order items not found."
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # -------------------------------
+    # Calculate Package Dimensions
+    # Using Shared Package Estimator
+    # -------------------------------
+    package_items = [
+        (item.product, item.quantity)
+        for item in order_items
+    ]
+
+    try:
+        dimensions = calculate_package_dimensions(
+            package_items
+        )
+
+    except (TypeError, ValueError, AttributeError) as e:
+        return Response(
+            {
+                "success": False,
+                "message": (
+                    f"Invalid order package dimensions: {str(e)}"
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    required_dimensions = [
+        "length",
+        "breadth",
+        "height",
+        "weight"
+    ]
+
+    try:
+        if any(
+            float(dimensions[key]) <= 0
+            for key in required_dimensions
+        ):
+            raise ValueError(
+                "Package dimensions and weight must be greater than zero."
+            )
+
+    except (KeyError, TypeError, ValueError):
+        return Response(
+            {
+                "success": False,
+                "message": (
+                    "Order package dimensions and weight "
+                    "must be valid and greater than zero."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    # -------------------------------
+    # Prepare Shiprocket Order Items
+    # -------------------------------
+    shiprocket_items = []
+
+    for item in order_items:
+
+        item_product = item.product
+
+        item_payload = {
+            "name": item_product.name,
+            "sku": (
+                item_product.product_code
+                or str(item_product.id)
+            ),
+            "units": item.quantity,
+            "selling_price": str(item.price),
+        }
+
+        if item_product.GST_percent is not None:
+            item_payload["tax"] = float(
+                item_product.GST_percent
+            )
+
+        if item_product.HSN_code:
+            item_payload["hsn"] = item_product.HSN_code
+
+        shiprocket_items.append(item_payload)
+
+    # -------------------------------
+    # Prepare Shiprocket Payload
+    # -------------------------------
+    payload = {
+        "order_id": order.order_number,
+
+        "order_date": timezone.localtime(
+            order.created_at
+        ).strftime(
+            "%Y-%m-%d %H:%M"
+        ),
+
+        "pickup_location": company.pickup_location,
+
+        "billing_customer_name": address.full_name,
+        "billing_last_name": "",
+
+        "billing_address": address.address_line1,
+        "billing_address_2": address.address_line2 or "",
+
+        "billing_city": address.city,
+        "billing_pincode": address.pincode,
+        "billing_state": address.state,
+        "billing_country": "India",
+
+        "billing_email": (
+            order.user.email if order.user else ""
+        ),
+
+        "billing_phone": address.mobile_no,
+
+        "shipping_is_billing": True,
+
+        "order_items": shiprocket_items,
+
+        "payment_method": order.payment_method,
+
+        "sub_total": str(order.subtotal),
+
+        "shipping_charges": float(order.shipping_charge),
+
+        **dimensions,
+    }
+
+    if order.payment_method == "COD":
+        payload["cod_amount"] = str(order.total_amount)
+
+    # Do not log the payload: it holds the buyer's name, phone and address.
+    logger.info("Creating Shiprocket order %s", order.order_number)
+
+    # -------------------------------
+    # Create Shiprocket Order
+    # -------------------------------
+    try:
+        response = ShiprocketService.create_order(payload)
+
+        logger.info(
+            "Shiprocket create-order result for %s: status_code=%s shipment_id=%s",
+            order.order_number,
+            response.get("status_code") if isinstance(response, dict) else None,
+            response.get("shipment_id") if isinstance(response, dict) else None,
+        )
+
+    except Exception as e:
+        return Response(
+            {
+                "success": False,
+                "message": str(e)
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+    if not isinstance(response, dict):
+        return Response(
+            {
+                "success": False,
+                "message": "Invalid response received from Shiprocket."
+            },
+            status=status.HTTP_502_BAD_GATEWAY
+        )
+
+    # -------------------------------
+    # Check Shiprocket Response
+    # -------------------------------
+    shiprocket_success = (
+        str(response.get("status_code")) == "1"
+        and bool(response.get("shipment_id"))
+    )
+
+    if not shiprocket_success:
+        return Response(
+            {
+                "success": False,
+                "message": "Shiprocket order creation failed.",
                 "shiprocket_response": response
             },
-            status=status.HTTP_201_CREATED
+            status=status.HTTP_502_BAD_GATEWAY
         )
+
+    # -------------------------------
+    # Save Local Order and Shipment
+    # -------------------------------
+    try:
+
+        order.status = "CONFIRMED"
+        order.admin_confirmed = True
+        order.admin_confirmed_at = timezone.now()
+        order.admin_confirmed_by = confirmed_by
+
+        order.save(
+            update_fields=[
+                "status",
+                "admin_confirmed",
+                "admin_confirmed_at",
+                "admin_confirmed_by"
+            ]
+        )
+
+        shipment, created = Shipment.objects.get_or_create(
+            order=order
+        )
+
+        shipment.shiprocket_order_id = str(
+            response.get("order_id", "")
+        )
+
+        shipment.shipment_id = str(
+            response.get("shipment_id", "")
+        )
+
+        shipment.awb_code = response.get("awb_code") or ""
+
+        shipment.courier_company = (
+            response.get("courier_name") or ""
+        )
+
+        shipment.status = response.get("status") or "NEW"
+
+        # Do not overwrite shipment.shipping_charge here.
+        # Keep the customer-facing order shipping charge unchanged.
+
+        shipment.save()
+
+        print("Shipment Saved Successfully")
+        print("Shipment ID:", shipment.id)
+
+    except Exception as e:
+        return Response(
+            {
+                "success": False,
+                "message": (
+                    "Shiprocket order was created, but local "
+                    "shipment details could not be saved."
+                ),
+                "error": str(e),
+                "shiprocket_response": response
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+
+    return Response(
+        {
+            "success": True,
+            "message": "Shiprocket order created successfully.",
+            "shiprocket_response": response
+        },
+        status=status.HTTP_201_CREATED
+    )
 
 
 

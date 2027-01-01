@@ -36,6 +36,12 @@ HTTP 409
 - Products whose stock is 0 cannot be bought. If a product shows as sold out unexpectedly, the company must set its stock.
 - Success response (201) is unchanged.
 
+### 2.1b Unpaid PREPAID checkouts expire
+After the time limit (default 60 minutes, set by the server) an unpaid PREPAID checkout is cancelled automatically and its stock is released. `POST /payment/razorpay/create-order/` for such a checkout returns **409** `"This checkout has expired or was cancelled. Please place the order again."` — send the buyer back to the cart to checkout again. Show a countdown/reminder if you like; pay within the hour.
+
+### 2.1c Paid PREPAID orders may be confirmed automatically
+When the server enables auto-create, a paid PREPAID order no longer waits for an admin: its status becomes `CONFIRMED` right after payment (a Shiprocket order exists, no courier/AWB yet). In the `verify-payment` response each child order's `shipping` item then has `stage: "SHIPROCKET_ORDER_CREATED"` instead of `"AWAITING_ADMIN_CONFIRMATION"`. Do not hard-code the waiting message; read `stage`. COD orders still wait for admin confirmation. If Shiprocket was busy the order stays `PENDING` and the admin confirms it manually as before. **Admin app:** confirmed orders from auto-create show `admin_confirmed: true` with no confirming admin; go straight to Assign AWB.
+
 ### 2.2 Cancelling an order
 ```http
 POST /shipping/cancel-order/

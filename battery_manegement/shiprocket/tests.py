@@ -1,7 +1,7 @@
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from accounts.models import User
@@ -13,6 +13,7 @@ from shiprocket.views import (
     MultiCompanyCheckoutAPIView, ShipCheckoutDetailAPIView, AssignAWBAPIView,
     ShiprocketCreateOrderAPIView, ShippingRateAPIView,
 )
+from payment.models import RazorpayPayment
 from payment.views import CreateRazorpayOrderAPIView, create_shiprocket_for_paid_order
 
 
@@ -748,3 +749,166 @@ class LegacyRateEndpointAccessTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(calc.call_args.args[0]["length"], 12)
+
+
+class ExpireUnpaidCheckoutsTests(TestCase):
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        self.timedelta, self.timezone = timedelta, timezone
+        self.user = User.objects.create_user(username="ex", email="ex@example.test", password="x-pass-123")
+        self.address = Address.objects.create(
+            user=self.user, full_name="B", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(name="EX Co", pincode="400001", pickup_location="p")
+        self.product = Product.objects.create(
+            company=self.company, name="P", price=Decimal("10"), final_price=Decimal("10"),
+            is_active=True, stock_quantity=8,
+        )
+
+    def make(self, number, method="PREPAID", age_minutes=120, reserved=True, **order_kwargs):
+        checkout = ShipCheckout.objects.create(
+            checkout_number=number, user=self.user, address=self.address, payment_method=method,
+            subtotal=Decimal("20"), total_amount=Decimal("20"),
+        )
+        ShipCheckout.objects.filter(pk=checkout.pk).update(
+            created_at=self.timezone.now() - self.timedelta(minutes=age_minutes)
+        )
+        order = ShipOrder.objects.create(
+            order_number=number + "-1", checkout=checkout, user=self.user, company=self.company,
+            product=self.product, address=self.address, quantity=2, payment_method=method,
+            subtotal=Decimal("20"), total_amount=Decimal("20"), stock_reserved=reserved, **order_kwargs,
+        )
+        ShipOrderItem.objects.create(order=order, product=self.product, quantity=2, price=Decimal("10"), total=Decimal("20"))
+        return checkout, order
+
+    def run_cmd(self, **kw):
+        from shiprocket.management.commands.expire_unpaid_checkouts import expire_unpaid_checkouts
+        return expire_unpaid_checkouts(60, **kw)
+
+    def test_old_unpaid_prepaid_checkout_is_cancelled_and_stock_returned_once(self):
+        _, order = self.make("QNXE1")
+        expired, _ = self.run_cmd()
+        self.assertEqual(expired, ["QNXE1"])
+        order.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(order.status, "CANCELLED")
+        self.assertFalse(order.stock_reserved)
+        self.assertEqual(self.product.stock_quantity, 10)
+        self.run_cmd()
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock_quantity, 10)
+
+    def test_recent_cod_paid_and_confirmed_checkouts_are_left_alone(self):
+        self.make("QNXE2", age_minutes=5)
+        self.make("QNXE3", method="COD")
+        paid, _ = self.make("QNXE4")
+        ShipCheckout.objects.filter(pk=paid.pk).update(payment_status=True)
+        self.make("QNXE5", admin_confirmed=True)
+        self.assertEqual(self.run_cmd()[0], [])
+
+    def test_checkout_with_a_recorded_payment_is_not_expired(self):
+        checkout, order = self.make("QNXE6")
+        RazorpayPayment.objects.create(
+            order=order, checkout=checkout, razorpay_order_id="order_E6",
+            razorpay_payment_id="pay_E6", amount=Decimal("20"), status="created",
+        )
+        self.assertEqual(self.run_cmd()[0], [])
+
+    def test_dry_run_changes_nothing(self):
+        _, order = self.make("QNXE7")
+        self.assertEqual(self.run_cmd(dry_run=True)[0], ["QNXE7"])
+        order.refresh_from_db()
+        self.assertEqual(order.status, "PENDING")
+        self.assertTrue(order.stock_reserved)
+
+    def test_cannot_start_payment_for_an_expired_checkout(self):
+        from payment.views import CreateRazorpayOrderAPIView
+        checkout, _ = self.make("QNXE8")
+        self.run_cmd()
+        request = APIRequestFactory().post("/payment/razorpay/create-order/", {"checkout_id": checkout.id}, format="json")
+        force_authenticate(request, user=self.user)
+        self.assertEqual(CreateRazorpayOrderAPIView.as_view()(request).status_code, 409)
+
+
+class AutoCreateAfterPaymentTests(TestCase):
+    """PREPAID orders create their Shiprocket order right after payment (opt-in)."""
+
+    def setUp(self):
+        self.buyer = User.objects.create_user(username="au", email="au@example.test", password="x-pass-123")
+        address = Address.objects.create(
+            user=self.buyer, full_name="Buyer", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        company = Company.objects.create(name="Auto Co", pincode="400001", pickup_location="p")
+        product = Product.objects.create(
+            company=company, name="P", price=Decimal("10"), final_price=Decimal("10"),
+            weight="1", length="10", width="10", height="10", is_active=True,
+        )
+        self.orders = {}
+        for method, paid in (("PREPAID", True), ("COD", False), ("PREPAID-UNPAID", False)):
+            real = method.split("-")[0]
+            order = ShipOrder.objects.create(
+                order_number="QNXAU" + method[:4] + str(paid), user=self.buyer, company=company,
+                product=product, address=address, quantity=1, payment_method=real,
+                payment_status=paid, subtotal=Decimal("10"), shipping_charge=Decimal("0"),
+                total_amount=Decimal("10"), courier_id=7, courier_name="C",
+            )
+            ShipOrderItem.objects.create(order=order, product=product, quantity=1,
+                                         price=Decimal("10"), total=Decimal("10"))
+            self.orders[method] = order
+
+    def run_auto(self, *keys):
+        from shiprocket.auto_create import auto_create_after_payment
+        return auto_create_after_payment([self.orders[k].id for k in keys])
+
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_off_by_default(self, create_order):
+        self.assertEqual(self.run_auto("PREPAID"), [])
+        create_order.assert_not_called()
+
+    @override_settings(SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True)
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_paid_prepaid_order_gets_a_shiprocket_order_and_is_confirmed(self, create_order):
+        create_order.return_value = {"status_code": 1, "order_id": 9, "shipment_id": "SR-AUTO"}
+        order = self.orders["PREPAID"]
+
+        self.assertEqual(self.run_auto("PREPAID"), [order.id])
+
+        order.refresh_from_db()
+        self.assertTrue(order.admin_confirmed)
+        self.assertIsNone(order.admin_confirmed_by)
+        self.assertEqual(order.status, "CONFIRMED")
+        self.assertEqual(Shipment.objects.get(order=order).shipment_id, "SR-AUTO")
+
+    @override_settings(SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True)
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_cod_unpaid_and_repeat_calls_never_reach_shiprocket(self, create_order):
+        create_order.return_value = {"status_code": 1, "order_id": 9, "shipment_id": "SR-AUTO"}
+
+        self.assertEqual(self.run_auto("COD", "PREPAID-UNPAID"), [])
+        create_order.assert_not_called()
+
+        self.run_auto("PREPAID")
+        self.assertEqual(self.run_auto("PREPAID"), [])
+        self.assertEqual(create_order.call_count, 1)
+
+    @override_settings(SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True)
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_shiprocket_failure_leaves_order_for_admin_retry(self, create_order):
+        create_order.side_effect = RuntimeError("Shiprocket down")
+        order = self.orders["PREPAID"]
+
+        self.assertEqual(self.run_auto("PREPAID"), [])
+
+        order.refresh_from_db()
+        self.assertFalse(order.admin_confirmed)
+        self.assertEqual(order.status, "PENDING")
+
+    @override_settings(SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True)
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_cancelled_order_is_skipped(self, create_order):
+        ShipOrder.objects.filter(pk=self.orders["PREPAID"].pk).update(status="CANCELLED")
+        self.assertEqual(self.run_auto("PREPAID"), [])
+        create_order.assert_not_called()
