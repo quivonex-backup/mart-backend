@@ -1,0 +1,91 @@
+# Frontend update — what changed in the backend (2027-01-01)
+
+For the React buyer website and the Flutter admin app. Read this first; the older
+`FRONTEND_CHANGES_REACT.md` and `FRONTEND_CHANGES_FLUTTER_ADMIN.md` still describe the
+base flow. Everything below is already on `main` (`origin/main`); deploy + migrate before testing against a real server.
+
+Every protected call needs `Authorization: Bearer <access_token>` and `Content-Type: application/json`.
+
+## 1. Breaking changes (update your app or it will fail)
+
+| Endpoint | Before | Now | What to do |
+|---|---|---|---|
+| `POST /shipping/shipping-rates/` | Public | **Login required (401 without token)**. `address_id` must belong to the logged-in user (else 404 "Address not found."). Max 30 requests/min per user (429). | Send the buyer token. Guests can no longer get an estimate: ask them to log in / save an address first. Debounce calls; handle 429. |
+| `POST /order/shipping-rates/` (old route) | Public | Same rules as above | Only if you still use this old route. Prefer `/shipping/shipping-rates/`. |
+| `POST /shipping/cancel-order/` | Public | **Login required.** Only the buyer, the seller company's owner, or an admin (else 403 `"You are not allowed to cancel this order."`) | Send the token on every cancel. |
+| `POST /shipping/order-courier-rates/` | Any logged-in user | Only buyer / company owner / admin (else 403 `"You are not allowed to view rates for this order."`) | Handle 403. |
+| `POST /shipping/multi-company-checkout/` | — | **New 409 when stock is short** (see section 2) | Show the message; let the buyer reduce the quantity. |
+| `GET /order/test-shiprocket/` | Public | **Removed (404)** | Do not call it. |
+
+## 2. React buyer website
+
+### 2.1 Checkout can fail with 409 (insufficient stock)
+`POST /shipping/multi-company-checkout/` now reserves stock when the checkout is created (COD and PREPAID).
+
+```json
+HTTP 409
+{
+  "success": false,
+  "message": "Insufficient stock for Battery A1. Available: 1.",
+  "product_id": 73,
+  "available_stock": 1
+}
+```
+- Nothing is created and no stock is taken when this happens (all-or-nothing).
+- Show `message`; cap that item's quantity at `available_stock` (0 = remove it) and let the buyer retry.
+- Products whose stock is 0 cannot be bought. If a product shows as sold out unexpectedly, the company must set its stock.
+- Success response (201) is unchanged.
+
+### 2.2 Cancelling an order
+```http
+POST /shipping/cancel-order/
+{ "order_id": 70, "upi_id": "name@bank" }
+```
+- `upi_id` is required only for PREPAID orders (format `name@bank`); ignore it for COD.
+- Needs the token (buyer, company owner or admin). Success (200): `{ "success": true, "message": "Order cancelled successfully.", "data": { order_id, order_number, order_status, refund_amount, refund_status, shiprocket_cancelled, ... } }`.
+- Cancelling returns the reserved stock automatically. There is still **no automatic refund** — `refund_status` is informational; do not tell the buyer the money is back.
+- Errors: 400 (already delivered/cancelled, bad UPI), 403 (not your order), 404, 502 (Shiprocket problem — order not cancelled, safe to retry).
+
+### 2.3 Payment is now recorded even if the buyer closes the tab
+The server receives Razorpay's webhook, so a paid checkout becomes `payment_status: true` without your `verify-payment` call. Keep calling `verify-payment` as before (nothing changed there), but:
+- On returning to an order screen, always refresh with `POST /shipping/checkout-detail/` and trust `payment_status` from it.
+- If the buyer says they paid but the UI shows unpaid, refresh `checkout-detail` once or twice (webhook can take a few seconds) before showing an error. Never create a second Razorpay order for a checkout that is already paid (`create-order` returns 400 "Payment already completed.").
+- The payment webhook needs the Razorpay dashboard setup listed in the backend `CHANGES.md`; until it is done, behaviour is as before.
+
+### 2.4 Shipping price consistency
+The `items` + `payment_method` + `address_id` you send to `shipping-rates` must be identical to checkout. Charges are surface-courier only and identical between preview and checkout (unchanged from the last handoff). The amount to pay always comes from the checkout/create-order response, never computed in React.
+
+## 3. Flutter admin app
+
+### 3.1 Create Shiprocket order — `POST /shipping/shiprocket-create-order/` `{ "order_id": <child order id> }`
+- Now safe against double taps. A repeated call for the same order returns **409** (`"Order is already admin-confirmed."` or `"A Shiprocket shipment already exists for this order. Reconcile it instead of creating another."`). Treat 409 as "already done / needs manual reconcile", not as a retry case. Disable the button while the request runs; the call can take up to ~30 s.
+
+### 3.2 Assign AWB — `POST /shipping/assign-awb/` `{ "shipment_id": "<id>" }`
+- **Idempotent:** if the shipment already has an AWB it returns 200 immediately with `"already_assigned": true` and the existing `awb_code` (no Shiprocket call). Show it as success.
+```json
+{ "success": true, "message": "AWB is already assigned for this shipment.",
+  "already_assigned": true, "awb_code": "AWB123",
+  "order": { "order_id": 70, "order_number": "QNX...", "courier_id": 11, "courier_name": "..." } }
+```
+- **Fallback courier is stricter.** If the quoted courier fails, the backend only tries *surface* couriers that cost no more than what the buyer paid, cheapest first. If none qualifies you get 400 `"AWB assignment failed."` with `fallback_attempts` explaining each skipped courier:
+```json
+"fallback_attempts": [
+  { "courier_id": 2, "courier_name": "Air", "skipped": "not a surface courier" },
+  { "courier_id": 3, "courier_name": "Dear", "skipped": "charge 80.00 is above the allowed shipping charge 50.00" }
+]
+```
+  Show these reasons to the admin. They can retry later (rates change) or assign manually in the Shiprocket panel; a higher allowance is a backend setting (`SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE`).
+- Double taps are safe (the row is locked); the second request waits, then gets the "already assigned" response. Use a loading state — it can take up to ~30 s per attempt.
+
+### 3.3 Cancel — `POST /shipping/cancel-order/`
+Admins can cancel any order (token required, same request as 2.2). A cancelled order gives its reserved stock back.
+
+## 4. Things that did NOT change
+`multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
+
+## 5. Please test
+1. Log out → `shipping-rates` returns 401 and your UI prompts login.
+2. Add more quantity than stock → 409 message appears; reduce and succeed.
+3. Pay, close the tab right after Razorpay success, reopen → `checkout-detail` shows paid (needs the webhook configured on the server).
+4. Cancel as buyer, as another user (expect 403), and as admin.
+5. Admin: tap create-order twice, tap assign-awb twice → second is a clean 409 / `already_assigned`.
