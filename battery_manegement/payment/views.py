@@ -2874,3 +2874,62 @@ class BazaarCommunicationPaymentHistoryAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class RazorpayWebhookAPIView(APIView):
+    """Razorpay server-to-server callback for shipping checkout payments.
+
+    Configure in the Razorpay dashboard: URL ``/payment/razorpay/webhook/``,
+    events ``payment.captured``, ``order.paid`` and ``payment.failed``, and
+    the same secret as ``RAZORPAY_WEBHOOK_SECRET``.
+    """
+
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request):
+        import json
+        from payment.services import razorpay_webhook
+
+        secret = getattr(settings, "RAZORPAY_WEBHOOK_SECRET", "")
+        if not secret:
+            logger.error("RAZORPAY_WEBHOOK_SECRET is not configured.")
+            return Response(
+                {"success": False, "message": "Webhook is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        raw_body = request.body
+        signature = request.headers.get("X-Razorpay-Signature", "")
+        if not razorpay_webhook.signature_is_valid(raw_body, signature, secret):
+            logger.warning("Razorpay webhook rejected: invalid signature.")
+            return Response(
+                {"success": False, "message": "Invalid signature."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            body = json.loads(raw_body.decode("utf-8"))
+            event = body.get("event")
+            payload = body.get("payload") or {}
+        except (ValueError, AttributeError):
+            return Response(
+                {"success": False, "message": "Invalid JSON."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if event not in razorpay_webhook.HANDLED_EVENTS:
+            return Response({"success": True, "message": "Event ignored."})
+
+        try:
+            result = razorpay_webhook.handle_event(event, payload)
+        except Exception:
+            logger.exception("Razorpay webhook processing failed for %s", event)
+            # Non-2xx makes Razorpay retry the delivery.
+            return Response(
+                {"success": False, "message": "Processing failed."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        logger.info("Razorpay webhook %s: %s", event, result)
+        return Response({"success": True, "message": result})

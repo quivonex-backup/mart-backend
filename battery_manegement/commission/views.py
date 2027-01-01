@@ -131,18 +131,44 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
         )
 
         # ==========================================================
-        # 5. SALE AMOUNT
+        # 5. SALE AMOUNT (ALL ITEMS OF THIS COMPANY ORDER)
         # ==========================================================
+        # A company child order can hold several products. Use the
+        # prices stored at checkout. Legacy orders without item rows
+        # fall back to the single product on the order.
 
-        final_price = (
-            order.product.final_price
-            or Decimal("0.00")
+        order_items = list(
+            order.itemss.select_related("product")
         )
 
-        quantity = order.quantity or 1
+        if order_items:
 
-        sale_amount = (
-            final_price * quantity
+            sale_lines = [
+                (
+                    item.product,
+                    item.quantity or 1,
+                    Decimal(str(item.price or 0))
+                )
+                for item in order_items
+            ]
+
+        else:
+
+            sale_lines = [
+                (
+                    order.product,
+                    order.quantity or 1,
+                    order.product.final_price
+                    or Decimal("0.00")
+                )
+            ]
+
+        quantity = sum(line[1] for line in sale_lines)
+
+        sale_amount = sum(
+            (unit_price * line_qty
+             for _, line_qty, unit_price in sale_lines),
+            Decimal("0.00")
         ).quantize(Decimal("0.01"))
 
         if sale_amount <= 0:
@@ -163,28 +189,34 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
             )
 
         # ==========================================================
-        # 6. FIND AGREEMENT PRODUCT
-        # ==========================================================
-
-        agreement_product = (
-            AgreementProduct.objects
-            .select_related("agreement")
-            .filter(
-                agreement__company=order.company,
-                product=order.product,
-                is_active=True
-            )
-            .first()
-        )
-
-        # ==========================================================
-        # 7. QNX MART GROSS COMMISSION
+        # 6. AGREEMENT PRODUCT PER ITEM
+        # 7. QNX MART GROSS COMMISSION (SUM OF ITEM COMMISSIONS)
         # ==========================================================
 
         qnx_mart_gross_commission = Decimal("0.00")
-        company_amount = sale_amount
+        any_agreement_product = False
 
-        if agreement_product:
+        for line_product, line_qty, unit_price in sale_lines:
+
+            line_sale = (
+                unit_price * line_qty
+            ).quantize(Decimal("0.01"))
+
+            agreement_product = (
+                AgreementProduct.objects
+                .select_related("agreement")
+                .filter(
+                    agreement__company=order.company,
+                    product=line_product,
+                    is_active=True
+                )
+                .first()
+            )
+
+            if not agreement_product:
+                continue
+
+            any_agreement_product = True
 
             qnx_mart_percentage = (
                 agreement_product.profit_percentage
@@ -197,16 +229,27 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
             if qnx_mart_percentage > 100:
                 qnx_mart_percentage = Decimal("100.00")
 
-            qnx_mart_gross_commission = (
-                sale_amount
+            qnx_mart_gross_commission += (
+                line_sale
                 * qnx_mart_percentage
                 / Decimal("100")
             ).quantize(Decimal("0.01"))
 
-            company_amount = (
-                sale_amount
-                - qnx_mart_gross_commission
+        company_amount = (
+            sale_amount
+            - qnx_mart_gross_commission
+        ).quantize(Decimal("0.01"))
+
+        # Effective commission percentage across all items.
+        effective_commission_percentage = (
+            (
+                qnx_mart_gross_commission
+                * Decimal("100")
+                / sale_amount
             ).quantize(Decimal("0.01"))
+            if any_agreement_product
+            else Decimal("0.00")
+        )
 
         # ==========================================================
         # 8. FIND MARKETING PARTNER
@@ -469,9 +512,7 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
                 amount=company_amount,
 
                 commission_percentage=(
-                    agreement_product.profit_percentage
-                    if agreement_product
-                    else Decimal("0.00")
+                    effective_commission_percentage
                 ),
 
                 description=(
@@ -589,9 +630,7 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
                 amount=qnx_mart_net_commission,
 
                 commission_percentage=(
-                    agreement_product.profit_percentage
-                    if agreement_product
-                    else Decimal("0.00")
+                    effective_commission_percentage
                 ),
 
                 sale_amount=sale_amount,
@@ -652,7 +691,7 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
                 "No new wallet credit was required."
             )
 
-        if not agreement_product:
+        if not any_agreement_product:
 
             response_data["message"] += (
                 " No active AgreementProduct found. "

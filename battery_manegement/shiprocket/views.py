@@ -14,6 +14,8 @@ from rest_framework.permissions import IsAuthenticated
 from decimal import Decimal, ROUND_HALF_UP
 import random
 from .models import ShipOrder, ShipOrderItem, ShipCheckout
+from .stock import InsufficientStock, reserve_stock, release_reserved_stock
+from .throttles import ShippingRateThrottle
 from .models import ReturnOrder
 from django.db.models import Q
 import uuid
@@ -45,8 +47,9 @@ def calculate_courier_charge(courier, cod=False):
 
 class ShippingRateAPIView(APIView):
 
-    authentication_classes = []
-    permission_classes = []
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ShippingRateThrottle]
 
     def post(self, request):
 
@@ -196,7 +199,8 @@ class ShippingRateAPIView(APIView):
             # =================================================
 
             address = Address.objects.get(
-                id=address_id
+                id=address_id,
+                user=request.user
             )
 
         except Address.DoesNotExist:
@@ -673,6 +677,26 @@ class OrderCourierRatesAPIView(APIView):
                     "message": "Order not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Only the buyer, the seller company's owner, or an admin.
+        role_name = getattr(getattr(request.user, "role", None), "role_name", "")
+        if not (
+            request.user.is_staff
+            or request.user.is_superuser
+            or str(role_name).lower() == "admin"
+            or order.user_id == request.user.id
+            or (
+                order.company.user_id is not None
+                and order.company.user_id == request.user.id
+            )
+        ):
+            return Response(
+                {
+                    "success": False,
+                    "message": "You are not allowed to view rates for this order."
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         try:
@@ -1564,6 +1588,7 @@ class MultiCompanyCheckoutAPIView(APIView):
         orders_data = []
         try:
             with transaction.atomic():
+                reserve_stock(quantities, products)
                 checkout = ShipCheckout.objects.create(
                     checkout_number=checkout_number, user=request.user, address=address,
                     payment_method=payment_method, subtotal=grand_subtotal,
@@ -1583,6 +1608,7 @@ class MultiCompanyCheckoutAPIView(APIView):
                         courier_name=group["courier"].get("courier_name"),
                         total_amount=group_total, status="PENDING",
                         notes=request.data.get("notes", ""),
+                        stock_reserved=True,
                     )
                     for product, quantity in group["items"]:
                         price = Decimal(str(product.final_price if product.final_price is not None else product.price))
@@ -1594,6 +1620,10 @@ class MultiCompanyCheckoutAPIView(APIView):
                                         "total_amount": str(group_total),
                                         "items": [{"product_id": p.id, "name": p.name, "quantity": q}
                                                 for p, q in group["items"]]})
+        except InsufficientStock as exc:
+            return Response({"success": False, "message": str(exc),
+                             "product_id": exc.product.id,
+                             "available_stock": exc.available}, status=409)
         except Exception:
             logger.exception("Multi-company checkout persistence failed")
             return Response(
@@ -2701,6 +2731,12 @@ class ShiprocketCreateOrderAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        # The order row stays locked until the Shiprocket call and the local
+        # save finish, so two admin requests cannot both create the order.
+        with transaction.atomic():
+            return self._create_locked(request)
+
+    def _create_locked(self, request):
 
         # -------------------------------
         # Admin Permission
@@ -2739,12 +2775,9 @@ class ShiprocketCreateOrderAPIView(APIView):
         # Get Order
         # -------------------------------
         try:
-            order = ShipOrder.objects.select_related(
-                "product",
-                "company",
-                "address",
-                "user"
-            ).get(id=order_id)
+            order = ShipOrder.objects.select_for_update().get(
+                id=order_id
+            )
 
         except ShipOrder.DoesNotExist:
             return Response(
@@ -2778,6 +2811,20 @@ class ShiprocketCreateOrderAPIView(APIView):
                 {
                     "success": False,
                     "message": "Order is already admin-confirmed."
+                },
+                status=status.HTTP_409_CONFLICT
+            )
+
+        if Shipment.objects.filter(
+            order=order
+        ).exclude(shipment_id__isnull=True).exclude(shipment_id="").exists():
+            return Response(
+                {
+                    "success": False,
+                    "message": (
+                        "A Shiprocket shipment already exists for this "
+                        "order. Reconcile it instead of creating another."
+                    )
                 },
                 status=status.HTTP_409_CONFLICT
             )
@@ -2889,7 +2936,9 @@ class ShiprocketCreateOrderAPIView(APIView):
         payload = {
             "order_id": order.order_number,
 
-            "order_date": order.created_at.strftime(
+            "order_date": timezone.localtime(
+                order.created_at
+            ).strftime(
                 "%Y-%m-%d %H:%M"
             ),
 
@@ -2928,8 +2977,8 @@ class ShiprocketCreateOrderAPIView(APIView):
         if order.payment_method == "COD":
             payload["cod_amount"] = str(order.total_amount)
 
-        print("========== Shiprocket Payload ==========")
-        print(payload)
+        # Do not log the payload: it holds the buyer's name, phone and address.
+        logger.info("Creating Shiprocket order %s", order.order_number)
 
         # -------------------------------
         # Create Shiprocket Order
@@ -2937,8 +2986,12 @@ class ShiprocketCreateOrderAPIView(APIView):
         try:
             response = ShiprocketService.create_order(payload)
 
-            print("========== Shiprocket Response ==========")
-            print(response)
+            logger.info(
+                "Shiprocket create-order result for %s: status_code=%s shipment_id=%s",
+                order.order_number,
+                response.get("status_code") if isinstance(response, dict) else None,
+                response.get("shipment_id") if isinstance(response, dict) else None,
+            )
 
         except Exception as e:
             return Response(
@@ -3275,6 +3328,12 @@ class AssignAWBAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        # The shipment row stays locked while Shiprocket is called, so a
+        # double click cannot assign an AWB twice.
+        with transaction.atomic():
+            return self._assign_locked(request)
+
+    def _assign_locked(self, request):
 
         role_name = getattr(getattr(request.user, "role", None), "role_name", "")
         if not (request.user.is_staff or request.user.is_superuser or str(role_name).lower() == "admin"):
@@ -3300,9 +3359,7 @@ class AssignAWBAPIView(APIView):
         # --------------------------------
         try:
 
-            shipment = Shipment.objects.select_related(
-                "order"
-            ).get(
+            shipment = Shipment.objects.select_for_update().get(
                 shipment_id=str(shipment_id)
             )
 
@@ -3323,6 +3380,25 @@ class AssignAWBAPIView(APIView):
 
         if not order.admin_confirmed:
             return Response({"success": False, "message": "Order must be admin-confirmed before AWB assignment."}, status=status.HTTP_409_CONFLICT)
+
+        # Idempotent: an AWB that is already assigned is never re-requested.
+        if shipment.awb_code:
+            return Response(
+                {
+                    "success": True,
+                    "message": "AWB is already assigned for this shipment.",
+                    "already_assigned": True,
+                    "requested": {"shipment_id": shipment_id},
+                    "awb_code": shipment.awb_code,
+                    "order": {
+                        "order_id": order.id,
+                        "order_number": order.order_number,
+                        "courier_id": order.courier_id,
+                        "courier_name": order.courier_name,
+                    },
+                },
+                status=status.HTTP_200_OK
+            )
 
         if not order:
 
@@ -3392,10 +3468,40 @@ class AssignAWBAPIView(APIView):
                             cod=(order.payment_method == "COD"),
                         )
                         couriers = (refreshed.get("data") or {}).get("available_courier_companies") or []
+                        # Only surface couriers, never dearer than what the buyer
+                        # paid (plus an optional allowance), cheapest first.
+                        cod = order.payment_method == "COD"
+                        paid_charge = Decimal(str(order.shipping_charge or 0))
+                        allowed_charge = paid_charge + Decimal(str(
+                            getattr(settings, "SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE", 0)
+                        ))
+                        candidates = []
                         for option in couriers:
                             candidate_id = option.get("courier_company_id")
                             if not candidate_id or str(candidate_id) == str(courier_id):
                                 continue
+                            skipped = None
+                            charge = None
+                            if option.get("is_surface") is not True:
+                                skipped = "not a surface courier"
+                            else:
+                                charge = calculate_courier_charge(option, cod=cod)
+                                if charge > allowed_charge:
+                                    skipped = (
+                                        f"charge {charge} is above the allowed "
+                                        f"shipping charge {allowed_charge}"
+                                    )
+                            if skipped:
+                                fallback_attempts.append({
+                                    "courier_id": candidate_id,
+                                    "courier_name": option.get("courier_name"),
+                                    "skipped": skipped,
+                                })
+                                continue
+                            candidates.append((charge, option))
+                        candidates.sort(key=lambda row: row[0])
+                        for _charge, option in candidates:
+                            candidate_id = option.get("courier_company_id")
                             candidate_response = ShiprocketService.assign_awb(
                                 shipment_id=shipment_id,
                                 courier_company_id=candidate_id,
@@ -3915,6 +4021,9 @@ class GenerateManifestAPIView(APIView):
 
 class CancelOrderAPIView(APIView):
 
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
 
         order_id = request.data.get("order_id")
@@ -3940,6 +4049,29 @@ class CancelOrderAPIView(APIView):
                     "message": "Order not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        # 2a. Only the buyer, the seller company's owner, or an admin
+        #     may cancel this order.
+        role_name = getattr(getattr(request.user, "role", None), "role_name", "")
+        is_admin = (
+            request.user.is_staff
+            or request.user.is_superuser
+            or str(role_name).lower() == "admin"
+        )
+        is_buyer = order.user_id == request.user.id
+        is_company_owner = (
+            order.company.user_id is not None
+            and order.company.user_id == request.user.id
+        )
+
+        if not (is_admin or is_buyer or is_company_owner):
+            return Response(
+                {
+                    "success": False,
+                    "message": "You are not allowed to cancel this order."
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         # 3. आधीच delivered किंवा cancelled असल्यास cancel करू नका
@@ -4096,6 +4228,7 @@ class CancelOrderAPIView(APIView):
                     update_fields.append("updated_at")
 
                 order.save(update_fields=update_fields)
+                release_reserved_stock(order)
 
                 # Shipment उपलब्ध असल्यास त्याचा status update करा
                 if shipment:
@@ -8113,6 +8246,9 @@ class ShiprocketWebhookAPIView(APIView):
         if update_fields:
             update_fields.append("updated_at")
             order.save(update_fields=update_fields)
+
+        if new_status == "CANCELLED":
+            release_reserved_stock(order)
 
         logger.info(
             "Order synchronized | Order=%s | Old=%s | New=%s | Delivered Date=%s",

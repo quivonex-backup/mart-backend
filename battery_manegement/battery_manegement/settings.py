@@ -1,6 +1,7 @@
 
 import os
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -439,6 +440,12 @@ RAZORPAY_KEY_SECRET = os.getenv(
     "RAZORPAY_KEY_SECRET", ""
 )
 
+# Secret configured for the webhook in the Razorpay dashboard. The webhook
+# endpoint refuses all requests (503) while this is empty.
+RAZORPAY_WEBHOOK_SECRET = os.getenv(
+    "RAZORPAY_WEBHOOK_SECRET", ""
+)
+
 COMPANY_REGISTRATION_AMOUNT = int(
     os.getenv("COMPANY_REGISTRATION_AMOUNT", "100")
 )
@@ -463,6 +470,13 @@ SHIPROCKET_BASE_URL = os.getenv(
 
 SHIPROCKET_WEBHOOK_TOKEN = os.getenv(
     "SHIPROCKET_WEBHOOK_TOKEN", ""
+)
+
+# When the quoted courier fails at AWB assignment, a replacement surface
+# courier may cost at most this many rupees more than the shipping charge
+# the buyer paid. 0 = never dearer than the buyer-paid charge.
+SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE = Decimal(
+    os.getenv("SHIPROCKET_AWB_FALLBACK_MAX_EXTRA_CHARGE", "0")
 )
 
 

@@ -42,7 +42,7 @@ class MultiCompanyCheckoutScenarioTests(TestCase):
     def make_product(self, name, company, price):
         return Product.objects.create(
             company=company, name=name, price=Decimal(price), final_price=Decimal(price),
-            weight="1", length="10", width="10", height="10", is_active=True,
+            weight="1", length="10", width="10", height="10", is_active=True, stock_quantity=100,
         )
 
     def create_checkout(self, items, payment_method="PREPAID"):
@@ -92,6 +92,7 @@ class MultiCompanyCheckoutScenarioTests(TestCase):
             "payment_method": "PREPAID",
             "items": items,
         }, format="json")
+        force_authenticate(rate_request, user=self.user)
         rate_response = ShippingRateAPIView.as_view()(rate_request)
 
         self.assertEqual(rate_response.status_code, 200)
@@ -215,7 +216,7 @@ class MultiCompanyCheckoutScenarioTests(TestCase):
             }}},
         ]
         quote.return_value = {"data": {"available_courier_companies": [
-            {"courier_company_id": 11, "courier_name": "Available Courier", "freight_charge": 12, "is_surface": True}
+            {"courier_company_id": 11, "courier_name": "Available Courier", "freight_charge": 10, "is_surface": True}
         ]}}
         request = self.factory.post("/shipping/assign-awb/", {"shipment_id": shipment.shipment_id}, format="json")
         force_authenticate(request, user=self.user)
@@ -327,3 +328,423 @@ class MultiCompanyCheckoutScenarioTests(TestCase):
         self.assertEqual(shipment.awb_code, "FRESH-AWB")
         self.assertEqual(order.status, "CONFIRMED")
         self.assertEqual(create_order.call_count, 1)
+
+
+class CheckoutStockTests(TestCase):
+    """Stock is reserved at checkout and given back once on cancellation."""
+
+    QUOTE = {"data": {"available_courier_companies": [
+        {"courier_company_id": 7, "courier_name": "Test Courier", "freight_charge": 10, "is_surface": True}
+    ]}}
+
+    def setUp(self):
+        from shiprocket.views import CancelOrderAPIView
+        self.cancel_view = CancelOrderAPIView
+        self.user = User.objects.create_user(
+            username="stock-buyer", email="stock@example.test", password="test-pass-123"
+        )
+        self.address = Address.objects.create(
+            user=self.user, full_name="Test Buyer", mobile_no="9000000000",
+            address_line1="1 Test Street", city="Pune", state="Maharashtra",
+            district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(
+            name="Stock Batteries", pincode="400001", pickup_location="pickup-s"
+        )
+        self.p1 = self.make_product("Stock 1", 5)
+        self.p2 = self.make_product("Stock 2", 1)
+        self.factory = APIRequestFactory()
+
+    def make_product(self, name, stock):
+        return Product.objects.create(
+            company=self.company, name=name, price=Decimal("100.00"),
+            final_price=Decimal("100.00"), weight="1", length="10", width="10",
+            height="10", is_active=True, stock_quantity=stock,
+        )
+
+    def checkout(self, items, payment_method="COD"):
+        request = self.factory.post("/shipping/multi-company-checkout/", {
+            "address_id": self.address.id, "payment_method": payment_method, "items": items,
+        }, format="json")
+        force_authenticate(request, user=self.user)
+        return MultiCompanyCheckoutAPIView.as_view()(request)
+
+    def stock(self, product):
+        product.refresh_from_db()
+        return product.stock_quantity
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_checkout_reserves_stock(self, quote):
+        quote.return_value = self.QUOTE
+        response = self.checkout([
+            {"product_id": self.p1.id, "quantity": 2},
+            {"product_id": self.p2.id, "quantity": 1},
+        ])
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(self.stock(self.p1), 3)
+        self.assertEqual(self.stock(self.p2), 0)
+        self.assertTrue(ShipOrder.objects.get().stock_reserved)
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_insufficient_stock_rolls_everything_back(self, quote):
+        quote.return_value = self.QUOTE
+        response = self.checkout([
+            {"product_id": self.p1.id, "quantity": 2},
+            {"product_id": self.p2.id, "quantity": 2},
+        ])
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["product_id"], self.p2.id)
+        self.assertEqual(response.data["available_stock"], 1)
+        self.assertEqual(self.stock(self.p1), 5)
+        self.assertEqual(self.stock(self.p2), 1)
+        self.assertEqual(ShipOrder.objects.count(), 0)
+        self.assertEqual(ShipCheckout.objects.count(), 0)
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_cancel_releases_stock_once(self, quote):
+        from shiprocket.stock import release_reserved_stock
+        quote.return_value = self.QUOTE
+        self.checkout([{"product_id": self.p1.id, "quantity": 2}])
+        order = ShipOrder.objects.get()
+        self.assertEqual(self.stock(self.p1), 3)
+
+        request = self.factory.post("/shipping/cancel-order/", {"order_id": order.id}, format="json")
+        force_authenticate(request, user=self.user)
+        response = self.cancel_view.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.stock(self.p1), 5)
+        order.refresh_from_db()
+        self.assertFalse(order.stock_reserved)
+        self.assertFalse(release_reserved_stock(order))
+        self.assertEqual(self.stock(self.p1), 5)
+
+    def test_order_without_reservation_is_not_credited(self):
+        from shiprocket.stock import release_reserved_stock
+        order = ShipOrder.objects.create(
+            order_number="QNXOLD", user=self.user, company=self.company,
+            product=self.p1, address=self.address, quantity=2, payment_method="COD",
+            subtotal=Decimal("0"), shipping_charge=Decimal("0"), total_amount=Decimal("0"),
+        )
+        ShipOrderItem.objects.create(order=order, product=self.p1, quantity=2,
+                                     price=Decimal("100"), total=Decimal("200"))
+        self.assertFalse(release_reserved_stock(order))
+        self.assertEqual(self.stock(self.p1), 5)
+
+
+class CancelOrderAccessTests(TestCase):
+    """Only the buyer, the company owner or an admin may cancel an order."""
+
+    def setUp(self):
+        from shiprocket.views import CancelOrderAPIView
+        self.view = CancelOrderAPIView.as_view()
+        self.factory = APIRequestFactory()
+        self.buyer = User.objects.create_user(username="buyer", email="b@example.test", password="x-pass-123")
+        self.owner = User.objects.create_user(username="owner", email="o@example.test", password="x-pass-123")
+        self.other = User.objects.create_user(username="other", email="x@example.test", password="x-pass-123")
+        self.admin = User.objects.create_user(username="admin", email="a@example.test", password="x-pass-123", is_staff=True)
+        self.address = Address.objects.create(
+            user=self.buyer, full_name="Buyer", mobile_no="9000000000",
+            address_line1="1 St", city="Pune", state="MH", district="Pune",
+            taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(
+            name="Owner Co", user=self.owner, pincode="400001", pickup_location="p"
+        )
+        self.product = Product.objects.create(
+            company=self.company, name="P", price=Decimal("10"), final_price=Decimal("10"), is_active=True,
+        )
+
+    def make_order(self, number):
+        return ShipOrder.objects.create(
+            order_number=number, user=self.buyer, company=self.company,
+            product=self.product, address=self.address, quantity=1, payment_method="COD",
+            subtotal=Decimal("10"), shipping_charge=Decimal("0"), total_amount=Decimal("10"),
+        )
+
+    def cancel(self, order, user=None):
+        request = self.factory.post("/shipping/cancel-order/", {"order_id": order.id}, format="json")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return self.view(request)
+
+    def test_anonymous_is_rejected_and_order_untouched(self):
+        order = self.make_order("QNXANON")
+        self.assertIn(self.cancel(order).status_code, (401, 403))
+        order.refresh_from_db()
+        self.assertNotEqual(order.status, "CANCELLED")
+
+    def test_unrelated_user_is_forbidden(self):
+        order = self.make_order("QNXOTHER")
+        self.assertEqual(self.cancel(order, self.other).status_code, 403)
+        order.refresh_from_db()
+        self.assertNotEqual(order.status, "CANCELLED")
+
+    def test_buyer_company_owner_and_admin_can_cancel(self):
+        for number, user in (("QNXB", self.buyer), ("QNXO", self.owner), ("QNXA", self.admin)):
+            order = self.make_order(number)
+            self.assertEqual(self.cancel(order, user).status_code, 200, number)
+            order.refresh_from_db()
+            self.assertEqual(order.status, "CANCELLED")
+
+
+class AdminShipmentGuardTests(TestCase):
+    """Create-order and assign-awb must not repeat Shiprocket calls."""
+
+    def setUp(self):
+        from shiprocket.views import AssignAWBAPIView, ShiprocketCreateOrderAPIView
+        self.create_view = ShiprocketCreateOrderAPIView.as_view()
+        self.awb_view = AssignAWBAPIView.as_view()
+        self.factory = APIRequestFactory()
+        self.admin = User.objects.create_user(username="adm", email="adm@example.test", password="x-pass-123", is_staff=True)
+        self.buyer = User.objects.create_user(username="byr", email="byr@example.test", password="x-pass-123")
+        self.address = Address.objects.create(
+            user=self.buyer, full_name="Buyer", mobile_no="9000000000",
+            address_line1="1 St", city="Pune", state="MH", district="Pune",
+            taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(name="Guard Co", pincode="400001", pickup_location="p")
+        self.product = Product.objects.create(
+            company=self.company, name="P", price=Decimal("10"), final_price=Decimal("10"),
+            weight="1", length="10", width="10", height="10", is_active=True,
+        )
+        self.order = ShipOrder.objects.create(
+            order_number="QNXGUARD", user=self.buyer, company=self.company,
+            product=self.product, address=self.address, quantity=1, payment_method="COD",
+            subtotal=Decimal("10"), shipping_charge=Decimal("0"), total_amount=Decimal("10"),
+            courier_id=7, courier_name="Test Courier",
+        )
+        ShipOrderItem.objects.create(order=self.order, product=self.product, quantity=1,
+                                     price=Decimal("10"), total=Decimal("10"))
+
+    def call(self, view, path, data):
+        request = self.factory.post(path, data, format="json")
+        force_authenticate(request, user=self.admin)
+        return view(request)
+
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_create_order_is_blocked_when_shipment_already_exists(self, create_order):
+        Shipment.objects.create(order=self.order, shipment_id="SR-EXISTING", status="NEW")
+
+        response = self.call(self.create_view, "/shipping/shiprocket-create-order/", {"order_id": self.order.id})
+
+        self.assertEqual(response.status_code, 409)
+        create_order.assert_not_called()
+        self.order.refresh_from_db()
+        self.assertFalse(self.order.admin_confirmed)
+
+    @patch("shiprocket.views.ShiprocketService.create_order")
+    def test_second_create_order_call_does_not_reach_shiprocket(self, create_order):
+        create_order.return_value = {"status_code": 1, "order_id": 1, "shipment_id": "SR-1"}
+        path = "/shipping/shiprocket-create-order/"
+
+        first = self.call(self.create_view, path, {"order_id": self.order.id})
+        second = self.call(self.create_view, path, {"order_id": self.order.id})
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(create_order.call_count, 1)
+
+    @patch("shiprocket.views.ShiprocketService.assign_awb")
+    def test_assign_awb_is_idempotent_when_awb_exists(self, assign_awb):
+        self.order.admin_confirmed = True
+        self.order.save(update_fields=["admin_confirmed"])
+        Shipment.objects.create(order=self.order, shipment_id="SR-2", awb_code="AWB123", status="AWB_ASSIGNED")
+
+        response = self.call(self.awb_view, "/shipping/assign-awb/", {"shipment_id": "SR-2"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["already_assigned"])
+        self.assertEqual(response.data["awb_code"], "AWB123")
+        assign_awb.assert_not_called()
+
+
+class AwbFallbackCourierTests(TestCase):
+    """Fallback couriers must be surface, affordable and tried cheapest first."""
+
+    def setUp(self):
+        from shiprocket.views import AssignAWBAPIView
+        self.view = AssignAWBAPIView.as_view()
+        self.factory = APIRequestFactory()
+        self.admin = User.objects.create_user(username="fb-adm", email="fbadm@example.test", password="x-pass-123", is_staff=True)
+        self.buyer = User.objects.create_user(username="fb-byr", email="fbbyr@example.test", password="x-pass-123")
+        address = Address.objects.create(
+            user=self.buyer, full_name="Buyer", mobile_no="9000000000",
+            address_line1="1 St", city="Pune", state="MH", district="Pune",
+            taluka="Haveli", village="Pune", pincode="411001",
+        )
+        company = Company.objects.create(name="FB Co", pincode="400001", pickup_location="p")
+        product = Product.objects.create(
+            company=company, name="P", price=Decimal("10"), final_price=Decimal("10"),
+            weight="1", length="10", width="10", height="10", is_active=True,
+        )
+        self.order = ShipOrder.objects.create(
+            order_number="QNXFB", user=self.buyer, company=company, product=product,
+            address=address, quantity=1, payment_method="PREPAID", subtotal=Decimal("10"),
+            shipping_charge=Decimal("50"), total_amount=Decimal("60"),
+            courier_id=1, courier_name="Quoted", admin_confirmed=True,
+        )
+        ShipOrderItem.objects.create(order=self.order, product=product, quantity=1,
+                                     price=Decimal("10"), total=Decimal("10"))
+        Shipment.objects.create(order=self.order, shipment_id="SR-FB")
+
+    def run_assign(self, options, responses):
+        with patch("shiprocket.views.ShiprocketService.check_serviceability") as quote, \
+                patch("shiprocket.views.ShiprocketService.assign_awb") as assign:
+            quote.return_value = {"data": {"available_courier_companies": options}}
+            assign.side_effect = responses
+            request = self.factory.post("/shipping/assign-awb/", {"shipment_id": "SR-FB"}, format="json")
+            force_authenticate(request, user=self.admin)
+            response = self.view(request)
+            return response, assign
+
+    @staticmethod
+    def ok(courier_id):
+        return {"awb_assign_status": 1, "response": {"data": {
+            "awb_code": f"AWB{courier_id}", "courier_company_id": courier_id,
+            "courier_name": f"C{courier_id}", "freight_charges": 40}}}
+
+    FAIL = {"awb_assign_status": 0, "response": {"data": {"awb_assign_error": "unavailable"}}}
+
+    def test_air_and_expensive_couriers_are_never_tried(self):
+        options = [
+            {"courier_company_id": 2, "courier_name": "Air", "freight_charge": 20, "is_surface": False},
+            {"courier_company_id": 3, "courier_name": "Dear", "freight_charge": 80, "is_surface": True},
+        ]
+        response, assign = self.run_assign(options, [self.FAIL])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(assign.call_count, 1)
+        skipped = [a["skipped"] for a in response.data["fallback_attempts"]]
+        self.assertEqual(len(skipped), 2)
+
+    def test_cheapest_affordable_surface_courier_is_tried_first(self):
+        options = [
+            {"courier_company_id": 4, "courier_name": "Mid", "freight_charge": 45, "is_surface": True},
+            {"courier_company_id": 5, "courier_name": "Cheap", "freight_charge": 30, "is_surface": True},
+        ]
+        response, assign = self.run_assign(options, [self.FAIL, self.ok(5)])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(assign.call_args_list[1].kwargs["courier_company_id"], 5)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.courier_id, 5)
+
+
+class ShippingRateAccessTests(TestCase):
+    """shipping-rates needs a login and only accepts the caller's own address."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.factory = APIRequestFactory()
+        self.user = User.objects.create_user(username="sr-me", email="me@example.test", password="x-pass-123")
+        self.other = User.objects.create_user(username="sr-other", email="other@example.test", password="x-pass-123")
+        self.address = Address.objects.create(
+            user=self.user, full_name="Me", mobile_no="9000000000",
+            address_line1="1 St", city="Pune", state="MH", district="Pune",
+            taluka="Haveli", village="Pune", pincode="411001",
+        )
+        company = Company.objects.create(name="SR Co", pincode="400001", pickup_location="p")
+        self.product = Product.objects.create(
+            company=company, name="P", price=Decimal("10"), final_price=Decimal("10"),
+            weight="1", length="10", width="10", height="10", is_active=True,
+        )
+
+    def rates(self, user):
+        request = self.factory.post("/shipping/shipping-rates/", {
+            "address_id": self.address.id, "payment_method": "PREPAID",
+            "items": [{"product_id": self.product.id, "quantity": 1}],
+        }, format="json")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return ShippingRateAPIView.as_view()(request)
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_anonymous_request_never_reaches_shiprocket(self, quote):
+        self.assertIn(self.rates(None).status_code, (401, 403))
+        quote.assert_not_called()
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_other_users_address_is_not_found(self, quote):
+        response = self.rates(self.other)
+        self.assertEqual(response.status_code, 404)
+        quote.assert_not_called()
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_owner_gets_rates(self, quote):
+        quote.return_value = {"data": {"available_courier_companies": [
+            {"courier_company_id": 7, "courier_name": "C", "freight_charge": 10, "is_surface": True}]}}
+        self.assertEqual(self.rates(self.user).status_code, 200)
+
+
+class LegacyRateEndpointAccessTests(TestCase):
+    """order/shipping-rates and shipping/order-courier-rates are access controlled."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from order.views import get_shipping_rates
+        from shiprocket.views import OrderCourierRatesAPIView
+        cache.clear()
+        self.legacy_rates = get_shipping_rates
+        self.order_rates = OrderCourierRatesAPIView.as_view()
+        self.factory = APIRequestFactory()
+        self.me = User.objects.create_user(username="lg-me", email="lgme@example.test", password="x-pass-123")
+        self.other = User.objects.create_user(username="lg-other", email="lgo@example.test", password="x-pass-123")
+        self.address = Address.objects.create(
+            user=self.me, full_name="Me", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        self.company = Company.objects.create(name="LG Co", pincode="400001", pickup_location="p")
+        self.product = Product.objects.create(
+            company=self.company, name="P", price=Decimal("10"), final_price=Decimal("10"), is_active=True,
+        )
+        self.order = ShipOrder.objects.create(
+            order_number="QNXLG", user=self.me, company=self.company, product=self.product,
+            address=self.address, quantity=1, payment_method="COD", subtotal=Decimal("10"),
+            shipping_charge=Decimal("0"), total_amount=Decimal("10"),
+        )
+
+    def legacy(self, user):
+        request = self.factory.post("/order/shipping-rates/", {
+            "product_ids": [self.product.id], "address_id": self.address.id,
+        }, format="json")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return self.legacy_rates(request)
+
+    def courier_rates(self, user):
+        request = self.factory.post("/shipping/order-courier-rates/", {"order_id": self.order.id}, format="json")
+        force_authenticate(request, user=user)
+        return self.order_rates(request)
+
+    @patch("order.views.calculate_shipping_rate")
+    def test_legacy_rates_need_login(self, calc):
+        self.assertIn(self.legacy(None).status_code, (401, 403))
+        calc.assert_not_called()
+
+    @patch("order.views.calculate_shipping_rate")
+    def test_legacy_rates_reject_someone_elses_address(self, calc):
+        self.assertEqual(self.legacy(self.other).status_code, 404)
+        calc.assert_not_called()
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_order_courier_rates_forbidden_for_unrelated_user(self, quote):
+        self.assertEqual(self.courier_rates(self.other).status_code, 403)
+        quote.assert_not_called()
+
+    @patch("shiprocket.views.ShiprocketService.check_serviceability")
+    def test_order_courier_rates_allowed_for_buyer(self, quote):
+        quote.return_value = {"data": {"available_courier_companies": []}}
+        self.assertNotEqual(self.courier_rates(self.me).status_code, 403)
+
+    @patch("order.views.select_recommended_courier")
+    @patch("order.views.calculate_shipping_rate")
+    def test_legacy_rates_work_after_length_field_fix(self, calc, pick):
+        self.product.length = "12"
+        self.product.save(update_fields=["length"])
+        calc.return_value = {}
+        pick.return_value = {"rate": 100, "courier_name": "C", "courier_company_id": 1}
+
+        response = self.legacy(self.me)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calc.call_args.args[0]["length"], 12)

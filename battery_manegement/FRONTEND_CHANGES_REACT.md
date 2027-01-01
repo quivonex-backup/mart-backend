@@ -28,7 +28,7 @@ POST /shipping/shipping-rates/
 }
 ```
 
-Use the same `address_id`, `payment_method`, product IDs, and quantities in checkout. `product_ids` remains supported for legacy callers, but it treats every listed product as quantity one. The rate API and checkout now both choose the recommended available surface courier (falling back to the first surface courier) and use the same freight/COD fee calculation. Package estimation adds unit weights, uses the largest product footprint, and stacks unit heights; it does not multiply the shipping fee by the number of products.
+This endpoint now requires the buyer's `Authorization: Bearer` token and only accepts an `address_id` that belongs to that buyer (HTTP 401 without a token, 404 for someone else's address); it is limited to 30 requests per minute per user (HTTP 429). Use the same `address_id`, `payment_method`, product IDs, and quantities in checkout. `product_ids` remains supported for legacy callers, but it treats every listed product as quantity one. The rate API and checkout now both choose the recommended available surface courier (falling back to the first surface courier) and use the same freight/COD fee calculation. Package estimation adds unit weights, uses the largest product footprint, and stacks unit heights; it does not multiply the shipping fee by the number of products.
 
 ### 2. Create checkout
 
