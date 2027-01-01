@@ -67,6 +67,36 @@ class RazorpayPayment(models.Model):
         return f"{self.order.order_number} - {self.status}"
 
 
+class RazorpayRefund(models.Model):
+    """One refund request against a successful shipping-checkout payment.
+
+    The row is created (status ``pending``) before Razorpay is called, so an
+    order can never be refunded twice. ``failed`` rows do not block a retry.
+    """
+
+    STATUS_CHOICES = (
+        ("pending", "Pending"),
+        ("processed", "Processed"),
+        ("failed", "Failed"),
+    )
+
+    payment = models.ForeignKey(RazorpayPayment, on_delete=models.PROTECT, related_name="refunds")
+    order = models.ForeignKey("shiprocket.ShipOrder", on_delete=models.PROTECT, related_name="razorpay_refunds")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    razorpay_refund_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
+    reason = models.CharField(max_length=255, blank=True, default="")
+    error_description = models.TextField(null=True, blank=True)
+    requested_by = models.ForeignKey(
+        "accounts.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.order.order_number} refund {self.amount} - {self.status}"
+
+
 class PropertySubscriptionPlan(models.Model):
     name = models.CharField(max_length=100)
     days = models.PositiveIntegerField()

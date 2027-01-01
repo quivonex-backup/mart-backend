@@ -17,7 +17,10 @@ from shiprocket.models import ShipCheckout
 
 logger = logging.getLogger(__name__)
 
-HANDLED_EVENTS = ("payment.captured", "order.paid", "payment.failed")
+HANDLED_EVENTS = (
+    "payment.captured", "order.paid", "payment.failed",
+    "refund.processed", "refund.failed",
+)
 
 
 def signature_is_valid(raw_body, received_signature, secret):
@@ -40,6 +43,11 @@ def _expected_paise(amount):
 
 def handle_event(event, payload):
     """Apply one Razorpay event. Returns a short result string for the log."""
+    if event in ("refund.processed", "refund.failed"):
+        from payment.services.refunds import apply_refund_event
+        with transaction.atomic():
+            return apply_refund_event(event, ((payload.get("refund") or {}).get("entity")) or {})
+
     entity = ((payload.get("payment") or {}).get("entity")) or {}
     razorpay_order_id = entity.get("order_id")
     razorpay_payment_id = entity.get("id")
@@ -59,7 +67,7 @@ def handle_event(event, payload):
             return "ignored: not a shipping checkout payment"
 
         if event == "payment.failed":
-            if payment.status == "success":
+            if payment.status in ("success", "refunded"):
                 return "ignored: payment already successful"
             payment.status = "failed"
             payment.error_code = (entity.get("error_code") or "")[:100] or None
@@ -76,6 +84,9 @@ def handle_event(event, payload):
         if int(entity.get("amount") or 0) != _expected_paise(payment.amount):
             logger.warning("Razorpay webhook amount mismatch for %s", razorpay_order_id)
             return "rejected: amount mismatch"
+
+        if payment.status == "refunded":
+            return "ignored: payment already refunded"
 
         if payment.status == "success":
             if payment.razorpay_payment_id and payment.razorpay_payment_id != razorpay_payment_id:

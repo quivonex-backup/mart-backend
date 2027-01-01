@@ -19,6 +19,8 @@ from .views import (
     CreateRazorpayOrderAPIView,
     VerifyRazorpayPaymentAPIView,
     RazorpayWebhookAPIView,
+    RazorpayRefundAPIView,
+    RazorpayRefundListAPIView,
     CustomerSubscriptionCreateOrderAPIView,
 )
 
@@ -32,6 +34,8 @@ urlpatterns = [
     path("razorpay/create-order/",CreateRazorpayOrderAPIView.as_view(),name="razorpay-create-order"),
     path("razorpay/verify-payment/",VerifyRazorpayPaymentAPIView.as_view(),name="razorpay-verify-payment"),
     path("razorpay/webhook/",RazorpayWebhookAPIView.as_view(),name="razorpay-webhook"),
+    path("razorpay/refund/",RazorpayRefundAPIView.as_view(),name="razorpay-refund"),
+    path("razorpay/refunds/",RazorpayRefundListAPIView.as_view(),name="razorpay-refund-list"),
     
     path("property-subscription/create-order/",PropertySubscriptionCreateOrderAPIView.as_view(),name="property-subscription-create-order"),
     path("property-subscription/verify/",PropertySubscriptionVerifyAPIView.as_view(),name="property-subscription-verify"),

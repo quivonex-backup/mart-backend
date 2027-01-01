@@ -86,6 +86,13 @@ The `items` + `payment_method` + `address_id` you send to `shipping-rates` must 
 ### 3.3 Cancel — `POST /shipping/cancel-order/`
 Admins can cancel any order (token required, same request as 2.2). A cancelled order gives its reserved stock back.
 
+### 3.4 Refunds (admin) — new
+Cancelling a paid PREPAID order does **not** refund automatically. Add a *Refunds* screen for admins:
+- `POST /payment/razorpay/refunds/` (optional `{"status": "pending|processed|failed"}`) → `data.awaiting_refund[]` (cancelled paid PREPAID orders needing a refund: `order_id, order_number, amount, upi_id`) and `data.refunds[]` (history: `status, amount, reason, razorpay_refund_id, error`).
+- `POST /payment/razorpay/refund/` `{"order_id": 70, "reason": "buyer cancelled"}` → 201 `{data: {refund_id, razorpay_refund_id, amount, status}}`; `status` is `processed` or `pending` (bank takes a few days). Confirm with the admin first: it moves real money, full order amount, back to the buyer's original payment method.
+- Errors: 403 not admin, 400 (not a paid PREPAID order / Razorpay rejected), 409 (order not cancelled, or already refunded/pending), 502 (Razorpay did not confirm — tell the admin to check the Razorpay dashboard before retrying; do not auto-retry).
+- Buyer side: show a cancelled paid order as "Refund pending" until an admin refunds it; there is no buyer API for refund status yet.
+
 ## 4. Things that did NOT change
 `multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
 

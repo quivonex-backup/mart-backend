@@ -2948,3 +2948,94 @@ class RazorpayWebhookAPIView(APIView):
 
         logger.info("Razorpay webhook %s: %s", event, result)
         return Response({"success": True, "message": result})
+
+
+def _is_admin_user(user):
+    role_name = getattr(getattr(user, "role", None), "role_name", "")
+    return bool(
+        user.is_staff or user.is_superuser or str(role_name).lower() == "admin"
+    )
+
+
+class RazorpayRefundAPIView(APIView):
+    """Admin approves the refund of one cancelled, paid PREPAID order.
+
+    Body: ``{"order_id": <child order id>, "reason": "optional text"}``.
+    Refunds the order's full amount to the original payment method.
+    """
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from payment.services.refunds import RefundError, refund_order
+
+        if not _is_admin_user(request.user):
+            return Response({"success": False, "message": "Admin access required."},
+                            status=status.HTTP_403_FORBIDDEN)
+
+        order_id = request.data.get("order_id")
+        if not order_id:
+            return Response({"success": False, "message": "order_id is required."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            refund = refund_order(order_id, request.user, request.data.get("reason", ""))
+        except RefundError as exc:
+            return Response({"success": False, "message": str(exc)}, status=exc.status_code)
+
+        return Response({
+            "success": True,
+            "message": (
+                "Refund completed." if refund.status == "processed"
+                else "Refund initiated. It will complete in a few days."
+            ),
+            "data": {
+                "refund_id": refund.id,
+                "razorpay_refund_id": refund.razorpay_refund_id,
+                "order_id": refund.order_id,
+                "amount": str(refund.amount),
+                "status": refund.status,
+            },
+        }, status=status.HTTP_201_CREATED)
+
+
+class RazorpayRefundListAPIView(APIView):
+    """Admin list of refunds and of cancelled paid orders still awaiting one."""
+
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from payment.models import RazorpayRefund
+
+        if not _is_admin_user(request.user):
+            return Response({"success": False, "message": "Admin access required."},
+                            status=status.HTTP_403_FORBIDDEN)
+
+        refunds = RazorpayRefund.objects.select_related("order").order_by("-id")
+        wanted = request.data.get("status")
+        if wanted:
+            refunds = refunds.filter(status=wanted)
+
+        awaiting = (
+            ShipOrder.objects.filter(payment_method="PREPAID", payment_status=True, status="CANCELLED")
+            .exclude(razorpay_refunds__status__in=("pending", "processed"))
+            .order_by("-id")
+        )
+        return Response({
+            "success": True,
+            "data": {
+                "refunds": [{
+                    "id": r.id, "order_id": r.order_id, "order_number": r.order.order_number,
+                    "amount": str(r.amount), "status": r.status, "reason": r.reason,
+                    "razorpay_refund_id": r.razorpay_refund_id,
+                    "error": r.error_description, "created_at": r.created_at,
+                } for r in refunds[:200]],
+                "awaiting_refund": [{
+                    "order_id": o.id, "order_number": o.order_number,
+                    "amount": str(o.total_amount), "upi_id": o.UPI_ID,
+                } for o in awaiting[:200]],
+            },
+        })
+

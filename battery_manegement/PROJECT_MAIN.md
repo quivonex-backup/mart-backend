@@ -41,7 +41,7 @@ Docker: `Dockerfile` + `docker-compose.yml` exist but are inconsistent (compose 
 - **Files:** upload to S3, store key (`*_s3_key`), return URL/presigned URL. Each app has its own near-duplicate `s3_upload.py`.
 - **Emails:** inline HTML strings inside views; SMTP via Django `EmailMultiAlternatives`.
 - **Notifications:** FCM (`battery_manegement/firebase.py`, `send_fcm_notification`), WhatsApp via WATI (`*/whatsapp.py` in admin_profile, olx, payment, real_estate).
-- **Money:** Razorpay order → client pays → server verifies signature with `client.utility.verify_payment_signature` (admin_profile, AI, company, olx, payment, product views). Shipping checkout payments are also recorded server-side by `payment/razorpay/webhook/` (`payment/services/razorpay_webhook.py`, signature via `RAZORPAY_WEBHOOK_SECRET`).
+- **Money:** Razorpay order → client pays → server verifies signature with `client.utility.verify_payment_signature` (admin_profile, AI, company, olx, payment, product views). Shipping checkout payments are also recorded server-side by `payment/razorpay/webhook/` (`payment/services/razorpay_webhook.py`, signature via `RAZORPAY_WEBHOOK_SECRET`). Refunds: admin-approved only — `payment/razorpay/refund/` (cancelled + paid PREPAID order, full amount, `payment/services/refunds.py`), status kept in sync by the `refund.*` webhook events.
 - Large "god" view files: `shiprocket/views.py` (9.4k lines), `real_estate/views.py`, `product/views.py`, `olx/views.py` (4.3–4.7k each), `payment/views.py` (2.8k), `company/views.py` (2.2k). Contain big commented-out legacy blocks — ignore them.
 - Tests: effectively none (1 test fn in repo). The 2026-12-19 compile and Django system checks passed; migration-history and database behaviour remain unverified because local MySQL was unreachable.
 
@@ -61,7 +61,7 @@ Docker: `Dockerfile` + `docker-compose.yml` exist but are inconsistent (compose 
 | `seller/` | seller | Seller profiles | `Seller` |
 | `order/` | order | Addresses, orders, order items, Shiprocket order service | `Address`, `Order`, `OrderItem` |
 | `franchicies/` | Franchicies (sic) | Franchise plans/applications, referral links | `FranchisePlan`, `Franchise`, `FranchisePlanItem` |
-| `payment/` | payment | Razorpay for: payment settings, property subscription, customer subscription, bazaar communication plans; WhatsApp | `PaymentSetting`, `RazorpayPayment`, `*SubscriptionPlan/Payment`, `BazaarCommunicationPayment` |
+| `payment/` | payment | Razorpay for: payment settings, property subscription, customer subscription, bazaar communication plans; WhatsApp | `PaymentSetting`, `RazorpayPayment`, `RazorpayRefund`, `*SubscriptionPlan/Payment`, `BazaarCommunicationPayment` |
 | `contact/` | contact | Contact-us form | `ContactUs` |
 | `shipping/` | shiprocket | **Biggest app.** Create shipments, label/manifest/pickup/track/cancel, returns, replacements, packing videos, packing-material enquiries, **Shiprocket webhook** (`shipping-status-callback/`, token header `x-api-key`) | `ShipOrder`, `Shipment`, `ReturnOrder`, `ReplaceOrder`, `PackingVideo`, `PackingMaterialEnquiry*` |
 | `olx/` | olx ("Bazaar") | Classifieds: categories/attributes, listings (paid plans, renewal, expiry), enquiries, **buyer-seller chat**, communication-credit subscriptions & usage with contact-info filtering | `BazaarListing`, `BazaarPlan/Pricing`, `BazaarPayment`, `BazaarChat(Message)`, `BazaarCommunication*` |

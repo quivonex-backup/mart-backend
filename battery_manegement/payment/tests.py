@@ -5,13 +5,13 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from accounts.models import User
 from company.models import Company
 from order.models import Address
-from payment.models import RazorpayPayment
-from payment.views import RazorpayWebhookAPIView
+from payment.models import RazorpayPayment, RazorpayRefund
+from payment.views import RazorpayRefundAPIView, RazorpayRefundListAPIView, RazorpayWebhookAPIView
 from product.models import Product
 from shiprocket.models import ShipCheckout, ShipOrder, ShipOrderItem, Shipment
 
@@ -153,4 +153,121 @@ class RazorpayWebhookTests(TestCase):
     def test_webhook_does_not_create_shiprocket_orders_by_default(self, create_order):
         self.post("payment.captured", self.captured())
         create_order.assert_not_called()
+
+
+class RazorpayRefundTests(TestCase):
+    def setUp(self):
+        self.factory = APIRequestFactory()
+        self.admin = User.objects.create_user(username="ra", email="ra@example.test", password="x-pass-123", is_staff=True)
+        self.buyer = User.objects.create_user(username="rb", email="rb@example.test", password="x-pass-123")
+        address = Address.objects.create(
+            user=self.buyer, full_name="B", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        company = Company.objects.create(name="RF Co", pincode="400001", pickup_location="p")
+        product = Product.objects.create(company=company, name="P", price=Decimal("10"), final_price=Decimal("10"), is_active=True)
+        self.checkout = ShipCheckout.objects.create(
+            checkout_number="QNXCRF", user=self.buyer, address=address, payment_method="PREPAID",
+            subtotal=Decimal("100"), total_amount=Decimal("100"), payment_status=True,
+        )
+        self.orders = [
+            ShipOrder.objects.create(
+                order_number=f"QNXRF{i}", checkout=self.checkout, user=self.buyer, company=company,
+                product=product, address=address, quantity=1, payment_method="PREPAID", payment_status=True,
+                subtotal=Decimal("50"), total_amount=Decimal("50.50") if i == 0 else Decimal("49.50"),
+                status="CANCELLED",
+            ) for i in range(2)
+        ]
+        self.payment = RazorpayPayment.objects.create(
+            order=self.orders[0], checkout=self.checkout, razorpay_order_id="order_RF",
+            razorpay_payment_id="pay_RF", amount=Decimal("100.00"), status="success",
+        )
+
+    def refund(self, order, user=None, **extra):
+        request = self.factory.post("/payment/razorpay/refund/", {"order_id": order.id, **extra}, format="json")
+        force_authenticate(request, user=user or self.admin)
+        return RazorpayRefundAPIView.as_view()(request)
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_admin_refund_sends_exact_amount_and_records_it(self, client):
+        client.return_value.payment.refund.return_value = {"id": "rfnd_1", "status": "processed"}
+
+        response = self.refund(self.orders[0], reason="buyer cancelled")
+
+        self.assertEqual(response.status_code, 201)
+        args = client.return_value.payment.refund.call_args.args
+        self.assertEqual(args[0], "pay_RF")
+        self.assertEqual(args[1]["amount"], 5050)
+        refund = RazorpayRefund.objects.get()
+        self.assertEqual((refund.status, refund.razorpay_refund_id, refund.requested_by), ("processed", "rfnd_1", self.admin))
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "success")  # only half refunded
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_payment_becomes_refunded_when_everything_is_refunded(self, client):
+        client.return_value.payment.refund.return_value = {"id": "rfnd_x", "status": "processed"}
+        self.refund(self.orders[0])
+        client.return_value.payment.refund.return_value = {"id": "rfnd_y", "status": "processed"}
+        self.refund(self.orders[1])
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, "refunded")
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_second_refund_for_same_order_is_blocked(self, client):
+        client.return_value.payment.refund.return_value = {"id": "rfnd_1", "status": "pending"}
+        self.assertEqual(self.refund(self.orders[0]).status_code, 201)
+        self.assertEqual(self.refund(self.orders[0]).status_code, 409)
+        self.assertEqual(client.return_value.payment.refund.call_count, 1)
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_only_admin_and_only_cancelled_paid_prepaid_orders(self, client):
+        self.assertEqual(self.refund(self.orders[0], user=self.buyer).status_code, 403)
+        ShipOrder.objects.filter(pk=self.orders[0].pk).update(status="CONFIRMED")
+        self.assertEqual(self.refund(self.orders[0]).status_code, 409)
+        ShipOrder.objects.filter(pk=self.orders[1].pk).update(payment_status=False)
+        self.assertEqual(self.refund(self.orders[1]).status_code, 400)
+        client.return_value.payment.refund.assert_not_called()
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_rejected_refund_is_marked_failed_and_can_be_retried(self, client):
+        import razorpay
+        client.return_value.payment.refund.side_effect = razorpay.errors.BadRequestError("nope")
+        self.assertEqual(self.refund(self.orders[0]).status_code, 400)
+        self.assertEqual(RazorpayRefund.objects.get().status, "failed")
+
+        client.return_value.payment.refund.side_effect = None
+        client.return_value.payment.refund.return_value = {"id": "rfnd_2", "status": "pending"}
+        self.assertEqual(self.refund(self.orders[0]).status_code, 201)
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_unknown_outcome_keeps_order_blocked_until_admin_checks(self, client):
+        client.return_value.payment.refund.side_effect = TimeoutError("timeout")
+        self.assertEqual(self.refund(self.orders[0]).status_code, 502)
+        self.assertEqual(RazorpayRefund.objects.get().status, "pending")
+        self.assertEqual(self.refund(self.orders[0]).status_code, 409)
+
+    @override_settings(RAZORPAY_WEBHOOK_SECRET=SECRET)
+    def test_webhook_refund_events_update_the_refund(self):
+        RazorpayRefund.objects.create(payment=self.payment, order=self.orders[0], amount=Decimal("50.50"),
+                                      razorpay_refund_id="rfnd_w", status="pending")
+
+        def send(event):
+            body = json.dumps({"event": event, "payload": {"refund": {"entity": {"id": "rfnd_w"}}}}).encode()
+            sig = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+            request = self.factory.generic("POST", "/payment/razorpay/webhook/", body,
+                                           content_type="application/json", HTTP_X_RAZORPAY_SIGNATURE=sig)
+            return RazorpayWebhookAPIView.as_view()(request)
+
+        self.assertEqual(send("refund.processed").status_code, 200)
+        self.assertEqual(RazorpayRefund.objects.get().status, "processed")
+        send("refund.failed")
+        self.assertEqual(RazorpayRefund.objects.get().status, "failed")
+
+    @patch("payment.services.refunds._razorpay_client")
+    def test_list_shows_orders_awaiting_refund(self, client):
+        request = self.factory.post("/payment/razorpay/refunds/", {}, format="json")
+        force_authenticate(request, user=self.admin)
+        data = RazorpayRefundListAPIView.as_view()(request).data["data"]
+        self.assertEqual(len(data["awaiting_refund"]), 2)
+        self.assertEqual(data["refunds"], [])
 

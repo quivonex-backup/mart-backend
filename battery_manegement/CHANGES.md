@@ -1,25 +1,24 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 28 — Optional auto Shiprocket order after PREPAID payment (2027-01-01)
+## Iteration: 29 — Admin-approved Razorpay refunds (2027-01-01)
 
-Goal: owner decision "Auto for PREPAID only". Today every order waits for admin confirmation; now a PAID PREPAID order can create its Shiprocket order by itself. COD still needs admin confirmation, and AWB/courier assignment stays an admin step.
+Goal: AUDIT S8 (refunds). Owner rule: **an admin approves each refund**; nothing is refunded automatically. Cancelling a paid PREPAID order still only cancels it (stock released as before); the admin then refunds it.
 
 Files changed:
-- `shiprocket/views.py` — the body of `ShiprocketCreateOrderAPIView._create_locked` (payment check, already-confirmed/shipment-exists guards, payload, Shiprocket call, local save) moved unchanged into module function `create_shiprocket_order_for_order(order, confirmed_by=None)`; the endpoint calls it with the admin. Only change in logic: `admin_confirmed_by` uses `confirmed_by` (None for automatic). Admin endpoint behaviour is identical.
-- `shiprocket/auto_create.py` (new) — `auto_create_after_payment(order_ids)`: does nothing unless the setting is on; per order it locks the row and only proceeds for PREPAID + paid + not confirmed + status PENDING (so COD, unpaid, cancelled/expired and repeat calls are skipped); never raises; failures are logged and the order stays for the admin retry.
-- `payment/views.py` (`VerifyRazorpayPaymentAPIView`) — after saving the payment, calls the auto step; the per-order `shipping` result shows `stage: SHIPROCKET_ORDER_CREATED` when created, else `AWAITING_ADMIN_CONFIRMATION` as before.
-- `payment/services/razorpay_webhook.py` — same auto step after a payment is recorded (covers buyers who closed the tab). Replays act as a harmless retry.
-- `battery_manegement/settings.py`, `.env.example` — `SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT` (default False).
-- `shiprocket/tests.py`, `payment/tests.py` — 7 tests (off by default; paid PREPAID gets shipment + confirmed with no admin user; COD/unpaid/cancelled/repeat skipped; Shiprocket failure leaves it PENDING; webhook triggers it once).
-- `PROJECT_MAIN.md`, `FRONTEND_UPDATES.md`.
+- `payment/models.py` + `payment/migrations/0026_razorpayrefund.py` — new `RazorpayRefund` (payment, order, amount, razorpay_refund_id, status pending/processed/failed, reason, error, requested_by).
+- `payment/services/refunds.py` (new) — `refund_order(order_id, admin, reason)`, `mark_payment_refunded_if_complete`, `apply_refund_event`.
+- `payment/views.py`, `payment/urls.py` — `POST /payment/razorpay/refund/` (admin: `{order_id, reason?}` → 201 `{refund_id, razorpay_refund_id, order_id, amount, status}`) and `POST /payment/razorpay/refunds/` (admin list: `{status?}` → `refunds` + `awaiting_refund` = cancelled paid PREPAID orders with no refund yet, with the buyer's `upi_id`).
+- `payment/services/razorpay_webhook.py` — handles `refund.processed` / `refund.failed`; a replayed `payment.captured` can no longer turn a `refunded` payment back into `success`.
+- `payment/tests.py` — 8 tests. `PROJECT_MAIN.md`, `AUDIT.md`, `FRONTEND_UPDATES.md`.
 
-Behaviour impact: none while the setting is False (default). When True: a paid PREPAID order gets `admin_confirmed=True` (`admin_confirmed_by` empty), status CONFIRMED and a Shipment with a Shiprocket shipment id, without an admin. No AWB is assigned.
-Migrations: none. Env var: `SHIPROCKET_AUTO_CREATE_AFTER_PAYMENT=True` to enable.
+Rules enforced: admin only; order must be PREPAID, paid and CANCELLED; refunds the order's full `total_amount` (its share of a multi-company checkout) to the original payment method; one pending/processed refund per order; total refunds never exceed the amount paid; the payment becomes `refunded` only when all of it is refunded. The refund row is saved BEFORE Razorpay is called, so a double click or retry cannot refund twice. Razorpay rejects it -> row `failed`, retry allowed. Timeout/unknown result -> row stays `pending`, order stays blocked, admin gets "check the Razorpay dashboard" (502).
 
-How to use: set it in `.env`, restart. Admin still calls `shipping/assign-awb/` for each shipment. If Shiprocket was down, the order stays unconfirmed — use `shiprocket-create-order` as before.
+Behaviour impact: new endpoints only; no existing flow changed.
+Migrations: `payment 0026_razorpayrefund` (new table) — run `python manage.py migrate payment`. Env vars: none.
+REQUIRED setup: add the events `refund.processed` and `refund.failed` to the existing Razorpay webhook so statuses update on their own.
 
-Verification: `python manage.py test commission shiprocket payment order state` — 60 tests OK on SQLite (Shiprocket mocked); `manage.py check` clean, no migration drift. Not run against the real Shiprocket or MySQL.
+Verification: `python manage.py test commission shiprocket payment order state` — 68 tests OK on SQLite with Razorpay mocked; `manage.py check` clean; migration matches the model. NOT tested against real Razorpay (test mode) or MySQL: please make one small test-mode refund before going live.
 
-Note: the unused older `create_shiprocket_for_paid_order` in `payment/views.py` (creates order + AWB, no GST/HSN) was left untouched and is not used by this flow.
+Not done: refunds are full-order only (no partial/custom amount); no refund for COD (nothing paid); the buyer is not notified; `ReturnOrder.refund_status` (returns flow) is not connected; commission/wallet credits are NOT reversed when an order is refunded (next item).
 
-Remaining: S8 refunds/commission reversal, S10 leftovers, S7 leftovers. Idea: a periodic retry for unconfirmed paid PREPAID orders if Shiprocket was down.
+Remaining: commission reversal on refund/return, S10 leftovers, S7 leftovers.
