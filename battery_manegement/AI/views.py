@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from AI.permissions import IsPlatformAdmin
 
 from .ai_engine import PropertyExtractor
 from .ai_engine.exceptions import ExtractionError
@@ -1552,8 +1553,8 @@ class AIImageGenerationHistoryAPIView(APIView):
 
 
 class AIImageGenerationCleanupPreviewAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -1670,8 +1671,8 @@ class AIImageGenerationCleanupPreviewAPIView(APIView):
 
 
 class AIImageGenerationCleanupExecuteAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         if request.data.get("confirm") is not True:
