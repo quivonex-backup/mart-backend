@@ -101,6 +101,8 @@ Cancelling a paid PREPAID order does **not** refund automatically. Add a *Refund
 
 - **User lists are admin-only:** `POST /accounts/users/` and `POST /admin_profile/admins/` now need an admin token (401/403 otherwise). Customer/company apps must not call them; use them only from the admin panel after admin login.
 
+- **Admin-only now:** approve/reject product (`/product/approve/`, reject, approve/reject product update) and the payment price endpoints (`payment-setting/create/`, `payment-setting/company-registration/update/`). Send the admin access token; others get 401/403. Call them only from the admin panel.
+
 ## 4. Things that did NOT change
 `multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
 

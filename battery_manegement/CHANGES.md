@@ -1,17 +1,18 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 34 — Secure the user-list endpoints (2027-01-01)
+## Iteration: 35 — Admin-only product moderation and payment prices (2027-01-01)
 
-Goal: AUDIT C1/C3 — two endpoints returned every user to anyone: `POST /accounts/users/` (id, username, name, email, phone, active flag, role, companies) and `POST /admin_profile/admins/` (despite its name it lists all `accounts.User` rows: id, username, name, email, phone, role).
+Goal: AUDIT C1 — these endpoints were public: anyone could approve or reject any product (approving also emails the company and activates the product) and change the prices companies/buyers pay.
 
 Files changed:
-- `accounts/views.py` (`UserListView`) and `admin_profile/views.py` (`UserListView`) — now `JWTAuthentication` + `IsPlatformAdmin` (staff, superuser or role `Admin`). Response bodies are unchanged.
-- `admin_profile/tests.py` — 2 tests covering both URLs: anonymous -> 401/403 and no data, non-admin -> 403 and no data, admin -> 200 with users.
-- `AUDIT.md`, this file.
+- `product/views.py` — `ApproveProductAPIView` (`product/approve/`), `RejectProductAPIView`, `ApproveProductUpdateAPIView`, `RejectProductUpdateAPIView` now use `JWTAuthentication` + `IsPlatformAdmin`.
+- `payment/views.py` — `CreatePaymentSettingAPIView` (`payment/payment-setting/create/`) and `UpdateCompanyRegistrationAmountAPIView` (`payment/payment-setting/company-registration/update/`) likewise.
+- `product/tests.py`, `payment/tests.py` — 3 tests (anonymous/non-admin rejected and nothing changes, including all four moderation views and both price views; admin can approve/passes the gate).
+- `AUDIT.md`, `FRONTEND_UPDATES.md`, this file.
 
-Behaviour impact: both URLs need `Authorization: Bearer <admin token>`. Anything that called them anonymously (admin panel user table, dropdowns, an app screen) will now get 401/403. Admin tokens work since iteration 33 (admins must log in again). `accounts.UserCountView` (count only) is still public.
+Behaviour impact: the six endpoints need `Authorization: Bearer <admin token>` (anonymous 401, non-admin 403). Logic and responses are unchanged. Any company or public screen that called them directly will now fail; approval and price screens belong to the admin panel (log in again after iteration 33).
 Migrations: none. Env vars: none.
 
-Verification: `python manage.py test accounts admin_profile AI commission shiprocket payment order state` — 91 tests OK on SQLite; `manage.py check` clean.
+Verification: `python manage.py test product accounts admin_profile AI commission shiprocket payment order state` — 95 tests OK on SQLite; `manage.py check` clean, no migration drift.
 
-Remaining: FCM test notification and PropertyUpdate (C2), the rest of C1 (about 225 other public views), admin OTP/forgot-password fix, shadowed duplicate login class.
+Remaining C1 (~220 public views): e.g. role CRUD (`admin_profile.CreateRoleView`/`UpdateRoleView`/`SoftDeleteRoleView`), `state/*` create/update/delete, `agreement.*TerminateAPIView`, `olx` plan/category/settings, `AI.AIAdmin*`, `real_estate.PropertyApproveAPIView`, FCM test, `PropertyUpdateAPIView`. `DeleteApprovedProductAPIView` was not touched (a company may use it).

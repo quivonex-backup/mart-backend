@@ -9,6 +9,7 @@ from rest_framework.response import Response # type: ignore
 from rest_framework import status # type: ignore
 from rest_framework.permissions import IsAuthenticated # type: ignore
 from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
+from admin_profile.permissions import IsPlatformAdmin
 from agreement.models import CompanyAgreement
 from product.products3_upload import upload_file_to_s3
 from .models import Category, ProductVariant, ProductVideo, ProductViewHistory, SearchHistory
@@ -1272,6 +1273,10 @@ from django.core.mail import send_mail
 
 class ApproveProductAPIView(APIView):
 
+    # Admin moderation: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
 
         product_id = request.data.get("product_id")
@@ -1339,6 +1344,10 @@ class ApproveProductAPIView(APIView):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 class RejectProductAPIView(APIView):
+
+    # Admin moderation: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2480,6 +2489,10 @@ from .serializers import ProductSerializer
 
 class ApproveProductUpdateAPIView(APIView):
 
+    # Admin moderation: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
 
         request_id = request.data.get("request_id")
@@ -3118,6 +3131,10 @@ class ApproveProductUpdateAPIView(APIView):
 
 
 class RejectProductUpdateAPIView(APIView):
+
+    # Admin moderation: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 

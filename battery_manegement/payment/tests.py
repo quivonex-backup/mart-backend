@@ -308,3 +308,31 @@ class RazorpayRefundTests(TestCase):
         wallet.refresh_from_db()
         self.assertEqual(wallet.balance, Decimal("55.00"))
 
+
+class PaymentSettingAccessTests(TestCase):
+    """Only admins may change what companies and buyers pay."""
+
+    def setUp(self):
+        from payment.views import CreatePaymentSettingAPIView, UpdateCompanyRegistrationAmountAPIView
+        self.views = (CreatePaymentSettingAPIView, UpdateCompanyRegistrationAmountAPIView)
+        self.factory = APIRequestFactory()
+        self.plain = User.objects.create_user(username="ps", email="ps@example.test", password="x-pass-123")
+        self.admin = User.objects.create_user(username="pd", email="pd@example.test", password="x-pass-123", is_staff=True)
+
+    def call(self, view, user=None):
+        request = self.factory.post("/x/", {"payment_type": "company_registration", "amount": "999"}, format="json")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return view.as_view()(request)
+
+    def test_anonymous_and_non_admin_cannot_change_prices(self):
+        from payment.models import PaymentSetting
+        for view in self.views:
+            self.assertIn(self.call(view).status_code, (401, 403), view.__name__)
+            self.assertEqual(self.call(view, self.plain).status_code, 403, view.__name__)
+        self.assertEqual(PaymentSetting.objects.count(), 0)
+
+    def test_admin_passes_the_gate(self):
+        for view in self.views:
+            self.assertNotIn(self.call(view, self.admin).status_code, (401, 403), view.__name__)
+

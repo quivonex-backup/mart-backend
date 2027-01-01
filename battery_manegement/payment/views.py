@@ -14,6 +14,7 @@ from real_estate.models import Property
 from django.db import transaction
 from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from admin_profile.permissions import IsPlatformAdmin
 from rest_framework.permissions import IsAuthenticated
 from .whatsapp import send_property_subscription_success_message, send_customer_subscription_success_message, send_bazaar_communication_subscription_message
 # Models
@@ -33,6 +34,10 @@ from .models import PaymentSetting
 
 
 class CreatePaymentSettingAPIView(APIView):
+
+    # Changes what buyers/companies pay: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -155,6 +160,10 @@ class CreatePaymentSettingAPIView(APIView):
         )
 
 class UpdateCompanyRegistrationAmountAPIView(APIView):
+
+    # Changes what buyers/companies pay: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
