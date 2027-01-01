@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
 from accounts.models import User
@@ -14,6 +14,10 @@ from product.models import Product
 from shiprocket.models import ShipOrder, ShipOrderItem
 
 
+WEBHOOK_TOKEN = "test-webhook-token"
+
+
+@override_settings(SHIPROCKET_WEBHOOK_TOKEN=WEBHOOK_TOKEN)
 class DeliveryCommissionTests(TestCase):
     """Commission must cover every item of a company child order."""
 
@@ -61,6 +65,7 @@ class DeliveryCommissionTests(TestCase):
         request = self.factory.post(
             "/commission/shiprocket/delivery-webhook/",
             {"order_number": order_number}, format="json",
+            HTTP_X_API_KEY=WEBHOOK_TOKEN,
         )
         return ShiprocketDeliveryWebhookAPIView.as_view()(request)
 
@@ -172,4 +177,37 @@ class CommissionReversalTests(TestCase):
 
         self.company_wallet.refresh_from_db()
         self.assertEqual(self.company_wallet.balance, Decimal("-70.00"))
+
+
+@override_settings(SHIPROCKET_WEBHOOK_TOKEN=WEBHOOK_TOKEN)
+class DeliveryWebhookAccessTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import force_authenticate
+        self.force_authenticate = force_authenticate
+        self.factory = APIRequestFactory()
+
+    def call(self, user=None, token=None):
+        extra = {"HTTP_X_API_KEY": token} if token is not None else {}
+        request = self.factory.post("/commission/shiprocket/delivery-webhook/",
+                                    {"order_number": "NOPE"}, format="json", **extra)
+        if user is not None:
+            self.force_authenticate(request, user=user)
+        return ShiprocketDeliveryWebhookAPIView.as_view()(request)
+
+    def test_anonymous_and_wrong_token_are_rejected(self):
+        self.assertEqual(self.call().status_code, 401)
+        self.assertEqual(self.call(token="wrong").status_code, 401)
+
+    @override_settings(SHIPROCKET_WEBHOOK_TOKEN="")
+    def test_empty_configured_token_never_matches(self):
+        self.assertEqual(self.call(token="").status_code, 401)
+
+    def test_non_admin_user_is_forbidden(self):
+        user = User.objects.create_user(username="plain", email="p@example.test", password="x-pass-123")
+        self.assertEqual(self.call(user=user).status_code, 403)
+
+    def test_valid_token_or_admin_gets_through_to_processing(self):
+        admin = User.objects.create_user(username="adm2", email="a2@example.test", password="x-pass-123", is_staff=True)
+        self.assertEqual(self.call(token=WEBHOOK_TOKEN).status_code, 404)  # order not found = past the gate
+        self.assertEqual(self.call(user=admin).status_code, 404)
 

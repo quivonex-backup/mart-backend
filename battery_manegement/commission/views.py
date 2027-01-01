@@ -7,6 +7,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAdminUser
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from shiprocket.models import ShipOrder
 
 from agreement.models import (
@@ -26,15 +27,47 @@ from commission.models import (
 from enquiry.models import MarketingPartner
 
 
+def _delivery_webhook_caller_allowed(request):
+    """Shiprocket webhook token (x-api-key) or a logged-in admin.
+
+    Returns None when allowed, otherwise the error Response to send.
+    """
+    import secrets
+    from django.conf import settings
+
+    expected = str(getattr(settings, "SHIPROCKET_WEBHOOK_TOKEN", "")).strip()
+    received = str(request.headers.get("x-api-key", "")).strip()
+    if expected and received and secrets.compare_digest(received, expected):
+        return None
+
+    user = getattr(request, "user", None)
+    if user is not None and user.is_authenticated:
+        role_name = getattr(getattr(user, "role", None), "role_name", "")
+        if user.is_staff or user.is_superuser or str(role_name).lower() == "admin":
+            return None
+        return Response(
+            {"success": False, "message": "Admin access required."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    return Response(
+        {"success": False, "message": "Authentication required."},
+        status=status.HTTP_401_UNAUTHORIZED,
+    )
+
+
 class ShiprocketDeliveryWebhookAPIView(APIView):
 
-    # IMPORTANT:
-    # Replace AllowAny with your actual authentication or
-    # verified Shiprocket webhook authentication in production.
+    # Callers must send the Shiprocket webhook token in the `x-api-key`
+    # header (SHIPROCKET_WEBHOOK_TOKEN) or be a logged-in admin (JWT).
+    authentication_classes = [JWTAuthentication]
     permission_classes = [AllowAny]
 
     @transaction.atomic
     def post(self, request):
+        denied = _delivery_webhook_caller_allowed(request)
+        if denied is not None:
+            return denied
 
         # ==========================================================
         # 1. GET ORDER NUMBER
