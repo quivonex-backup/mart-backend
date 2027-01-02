@@ -912,3 +912,76 @@ class AutoCreateAfterPaymentTests(TestCase):
         ShipOrder.objects.filter(pk=self.orders["PREPAID"].pk).update(status="CANCELLED")
         self.assertEqual(self.run_auto("PREPAID"), [])
         create_order.assert_not_called()
+
+
+class ShippingOperationsAccessTests(TestCase):
+    """Label/manifest/pickup/manual-delivered and all-orders lists are admin only."""
+
+    ADMIN_VIEWS = (
+        "GenerateLabelAPIView", "GenerateManifestAPIView", "DownloadManifestAPIView",
+        "PickupRequestAPIView", "CancelPickupAPIView", "ManualOrderDeliveredAPIView",
+        "ReturnShiprocketOrderAPIView", "PrepaidCancelledOrderListAPIView",
+        "ReturnShiprocketOrderListAPIView", "ShipmentListAPIView",
+        "DeliveredProductsListAPIView", "PackingMaterialEnquiryListAPIView",
+    )
+
+    def setUp(self):
+        import shiprocket.views as views
+        self.views = views
+        self.factory = APIRequestFactory()
+        self.admin = User.objects.create_user(username="so-adm", email="soadm@example.test", password="x-pass-123", is_staff=True)
+        self.buyer = User.objects.create_user(username="so-byr", email="sobyr@example.test", password="x-pass-123")
+        self.owner = User.objects.create_user(username="so-own", email="soown@example.test", password="x-pass-123")
+        self.other = User.objects.create_user(username="so-oth", email="sooth@example.test", password="x-pass-123")
+        address = Address.objects.create(
+            user=self.buyer, full_name="B", mobile_no="9000000000", address_line1="1 St",
+            city="Pune", state="MH", district="Pune", taluka="Haveli", village="Pune", pincode="411001",
+        )
+        company = Company.objects.create(name="SO Co", pincode="400001", pickup_location="p", user=self.owner)
+        product = Product.objects.create(company=company, name="P", price=Decimal("10"), final_price=Decimal("10"), is_active=True)
+        self.order = ShipOrder.objects.create(
+            order_number="QNXSO1", user=self.buyer, company=company, product=product, address=address,
+            quantity=1, payment_method="PREPAID", payment_status=True, subtotal=Decimal("10"),
+            total_amount=Decimal("10"), status="SHIPPED",
+        )
+        self.shipment = Shipment.objects.create(order=self.order, shipment_id="SR-TRACK", status="NEW")
+
+    def call(self, view_name, user=None, data=None):
+        request = self.factory.post("/shipping/x/", data or {}, format="json")
+        if user is not None:
+            force_authenticate(request, user=user)
+        return getattr(self.views, view_name).as_view()(request)
+
+    def test_admin_views_reject_anonymous_and_non_admin(self):
+        for name in self.ADMIN_VIEWS:
+            self.assertIn(self.call(name).status_code, (401, 403), name)
+            self.assertEqual(self.call(name, self.buyer).status_code, 403, name)
+            self.assertEqual(self.call(name, self.owner).status_code, 403, name)
+
+    def test_admin_passes_the_gate_on_every_view(self):
+        for name in self.ADMIN_VIEWS:
+            self.assertNotIn(self.call(name, self.admin).status_code, (401, 403), name)
+
+    def test_anonymous_cannot_mark_an_order_delivered(self):
+        response = self.call("ManualOrderDeliveredAPIView", data={"order_id": self.order.id})
+        self.assertIn(response.status_code, (401, 403))
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "SHIPPED")
+        self.assertIsNone(self.order.delivered_date)
+
+    def test_admin_can_mark_an_order_delivered(self):
+        response = self.call("ManualOrderDeliveredAPIView", self.admin, {"order_id": self.order.id})
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, "DELIVERED")
+
+    @patch("shiprocket.views.ShiprocketService.track_shipment")
+    def test_tracking_is_limited_to_buyer_company_owner_and_admin(self, track):
+        track.return_value = {"tracking_data": {}}
+        data = {"shipment_id": "SR-TRACK"}
+        self.assertIn(self.call("TrackShipmentAPIView", data=data).status_code, (401, 403))
+        self.assertEqual(self.call("TrackShipmentAPIView", self.other, data).status_code, 403)
+        track.assert_not_called()
+        for allowed in (self.buyer, self.owner, self.admin):
+            self.assertEqual(self.call("TrackShipmentAPIView", allowed, data).status_code, 200)
+

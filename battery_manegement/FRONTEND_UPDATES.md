@@ -27,6 +27,10 @@ Every protected call needs `Authorization: Bearer <access_token>` and `Content-T
 | `/product/approve/`, reject product, approve/reject product update | Public | **Admin token required** | Admin panel only. |
 | `payment/payment-setting/create/`, `payment/payment-setting/company-registration/update/` | Public | **Admin token required** | Admin panel only. |
 | `AI/image-generation/admin/cleanup/preview/` and `.../execute/` | Public | **Admin token required** | Admin panel only. |
+| `shipping/order/manual-delivered/`, `generate-label`, `generate-manifest`, `download-manifest`, `pickup-request`, `cancel-pickup`, `return-order/create-shipment/` | Public | **Admin token required** | Admin app only. |
+| `shipping/shipments/list/`, `delivered-products/list/`, `prepaid-cancelled-orders/`, `return-order/shiprocket-list/`, `packing-material-enquiry/list/` | Public (all orders) | **Admin token required** | Admin app only; customer/company apps must not call them. |
+| `POST /shipping/track-shipment/` | Public | **Login required**; only the buyer, the seller company's owner or an admin (else 403) | Send the token; show a friendly message on 403. |
+| `POST /shipping/api/shiprocket/shipping-rates/` (pincode estimate) | Public | Still public, now limited to 30 requests/min (429) | Debounce the calls; handle 429. |
 | `POST /commission/shiprocket/delivery-webhook/` | Public | Needs the Shiprocket `x-api-key` token **or** an admin token | Only if your admin app calls it: send the admin token. |
 
 ## 2. React buyer website

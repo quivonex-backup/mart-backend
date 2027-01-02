@@ -10,6 +10,7 @@ from state.services.shiprocket import ShiprocketService, get_shipping_rates
 from state.services.shipping_package import calculate_package_dimensions
 from battery_manegement.firebase import send_fcm_notification
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from admin_profile.permissions import IsPlatformAdmin
 from rest_framework.permissions import IsAuthenticated
 from decimal import Decimal, ROUND_HALF_UP
 import random
@@ -3113,6 +3114,9 @@ def create_shiprocket_order_for_order(order, confirmed_by=None):
 
 
 class ShipmentListAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -3758,6 +3762,9 @@ class AssignAWBAPIView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 class GenerateLabelAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -3824,6 +3831,9 @@ class GenerateLabelAPIView(APIView):
         
         
 class PickupRequestAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -3889,6 +3899,9 @@ class PickupRequestAPIView(APIView):
         
         
 class TrackShipmentAPIView(APIView):
+    # Buyer, seller company owner or admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -3916,6 +3929,26 @@ class TrackShipmentAPIView(APIView):
                     "message": "Shipment not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        tracked_order = shipment.order
+        role_name = getattr(getattr(request.user, "role", None), "role_name", "")
+        if not (
+            request.user.is_staff
+            or request.user.is_superuser
+            or str(role_name).lower() == "admin"
+            or tracked_order.user_id == request.user.id
+            or (
+                tracked_order.company.user_id is not None
+                and tracked_order.company.user_id == request.user.id
+            )
+        ):
+            return Response(
+                {
+                    "success": False,
+                    "message": "You are not allowed to track this shipment."
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         try:
@@ -3966,6 +3999,9 @@ class TrackShipmentAPIView(APIView):
         )  
         
 class GenerateManifestAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -4423,6 +4459,9 @@ from .models import ShipOrder
 
 
 class PrepaidCancelledOrderListAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -4507,6 +4546,9 @@ class PrepaidCancelledOrderListAPIView(APIView):
      
         
 class CancelPickupAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -5307,6 +5349,9 @@ class DownloadInvoiceAPIView(APIView):
 
 
 class DownloadManifestAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -5681,10 +5726,9 @@ from rest_framework import status
 
 
 class ReturnShiprocketOrderAPIView(APIView):
-
-  
-    authentication_classes = []
-    permission_classes = []
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -6192,6 +6236,9 @@ from .models import ReturnOrder
 
 
 class ReturnShiprocketOrderListAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -7208,6 +7255,8 @@ class PackingVideoRetrieveAPIView(APIView):
 
 
 class ShippingRateLocationAPIView(APIView):
+    # Stays public (pincode estimate) but limited per user/IP.
+    throttle_classes = [ShippingRateThrottle]
 
     def post(self, request):
 
@@ -8295,12 +8344,14 @@ from .models import ShipOrder
 
 
 class ManualOrderDeliveredAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     # फक्त Django admin/staff user ही API call करू शकतो.
-    authentication_classes = []
-    permission_classes = [AllowAny]
 
     @transaction.atomic
+
     def post(self, request):
 
         order_id = request.data.get("order_id")
@@ -8740,6 +8791,9 @@ class PackingMaterialEnquiryCreateAPIView(APIView):
             
             
 class PackingMaterialEnquiryListAPIView(APIView):
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -8873,9 +8927,9 @@ class PackingMaterialEnquiryListAPIView(APIView):
 
 
 class DeliveredProductsListAPIView(APIView):
-
-    authentication_classes = []
-    permission_classes = []
+    # Shipping operations / all-orders lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 

@@ -1,16 +1,21 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 37 — Frontend handoff refresh (2027-01-02), plus iteration 36 (public endpoint scan) not yet committed
+## Iteration: 38 — Secure the Shiprocket operations (2027-01-02)
 
-Goal: give the React and Flutter developers one complete, ordered list of every API-facing change since the first handoff.
+Goal: AUDIT C1 — Shiprocket actions and all-orders lists were public. Anyone could mark any order DELIVERED (which lets commission be paid), print labels/manifests, request or cancel pickups, create return shipments, or list every buyer's orders including UPI IDs.
 
 Files changed:
-- **Removed:** `FRONTEND_HANDOFF.md`, `FRONTEND_CHANGES_REACT.md`, `FRONTEND_CHANGES_FLUTTER_ADMIN.md` (their base checkout/admin flow now lives in `FRONTEND_UPDATES.md` section 6, with the outdated "no refunds / awaiting admin only" statements corrected), the duplicate `battery_manegement/CLAUDE.md` (the repo-root `CLAUDE.md` is the one kept) and `AI/Documents/README.md` (its key facts moved to `PROJECT_MAIN.md`, AI section item 9). All are still in git history. Kept markdown: `PROJECT_MAIN.md`, `CHANGES.md`, `AUDIT.md`, `FRONTEND_UPDATES.md`, `PUBLIC_ENDPOINTS.md`, root `CLAUDE.md`.
-- `FRONTEND_UPDATES.md` — reorganised: "read this first" box (admins re-login, many endpoints now need a token, more lockdowns coming), breaking-changes table extended with the admin login/create, user lists, product moderation, payment prices, AI cleanup and commission webhook changes; admin items split into 3.5 (login/create), 3.6 (lists), 3.7 (moderation/prices/cleanup); test checklist extended (admin re-login, refund, expired checkout).
-- `CHANGES.md` — this file.
+- `shiprocket/views.py`:
+  - **Admin only** (JWT + `IsPlatformAdmin`): `GenerateLabelAPIView`, `GenerateManifestAPIView`, `DownloadManifestAPIView`, `PickupRequestAPIView`, `CancelPickupAPIView`, `ManualOrderDeliveredAPIView` (`order/manual-delivered/`), `ReturnShiprocketOrderAPIView` (`return-order/create-shipment/`), `PrepaidCancelledOrderListAPIView`, `ReturnShiprocketOrderListAPIView`, `ShipmentListAPIView`, `DeliveredProductsListAPIView`, `PackingMaterialEnquiryListAPIView`.
+  - `TrackShipmentAPIView` (`track-shipment/`): login required, and only the buyer, the seller company's owner or an admin (else 403 `You are not allowed to track this shipment.`). It also saves the fetched tracking status, so it was a public write.
+  - `ShippingRateLocationAPIView` (`api/shiprocket/shipping-rates/`, pincode/weight estimate): left public on purpose (product-page estimate) but now throttled (30/min per user or IP, 429).
+  - Logic and responses are unchanged.
+- `shiprocket/tests.py` — 5 tests (every admin view rejects anonymous/buyer/company owner and lets an admin through; anonymous cannot mark delivered, admin can; tracking limited to buyer/company owner/admin).
+- `PUBLIC_ENDPOINTS.md` regenerated (230 -> 217 public), `AUDIT.md`, `FRONTEND_UPDATES.md`, this file.
 
-Behaviour impact: documentation only. Migrations: none. Env vars: none.
+Behaviour impact: the 12 admin URLs need `Authorization: Bearer <admin token>` (anonymous 401, others 403). `track-shipment/` needs a token. Anything that called these without a login (for example a company screen that prints labels or lists its delivered products) will now fail: company-side screens should use the company-scoped endpoints (`company-return-orders` etc.) or be added as an owner-scoped variant on request.
+Migrations: none. Env vars: none.
 
-Also in the same uncommitted batch (iteration 36): `core/management/commands/list_public_endpoints.py`, `PUBLIC_ENDPOINTS.md` (230 of 434 API endpoints are public, grouped for a decision), `core/tests.py` (1 test), `AUDIT.md` C1 pointer, `PROJECT_MAIN.md`. Read-only scan; no endpoint behaviour changed. `manage.py test core product accounts admin_profile AI commission shiprocket payment order state` — 96 tests OK on SQLite.
+Verification: `python manage.py test core product accounts admin_profile AI commission shiprocket payment order state` — 101 tests OK on SQLite; `manage.py check` clean. Not run against a live Shiprocket.
 
-Next (needs owner decision): lock down the open Shiprocket operations (`manual-delivered`, label, manifest, pickup, cancel-pickup, return shipment, `prepaid-cancelled-orders`), bank-details and partner wallet endpoints, then the master-data and AI admin views listed in `PUBLIC_ENDPOINTS.md`.
+Still open (PUBLIC_ENDPOINTS.md): bank-details create/update/retrieve, marketing-partner wallet and order-commission, agreement list/download, enquiry lists and counts, master-data create/update/delete in `state/*` and `olx/*`, FCM test, `AI/admin/*`, PropertyUpdate/Approve.
