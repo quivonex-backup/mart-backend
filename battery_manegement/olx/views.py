@@ -12,6 +12,8 @@ from .models import BazaarEnquiry
 from .whatsapp import send_bazaar_enquiry_message, send_qnx_chat_product_offer_message, send_bazaar_listing_payment_success_message
 from django.db.models import Max
 from rest_framework.permissions import IsAuthenticated
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from admin_profile.permissions import IsPlatformAdmin
 from .s3_upload import upload_bazaar_listing_image,get_bazaar_image_url, delete_bazaar_listing_image
 
 from .models import (
@@ -115,6 +117,9 @@ User = get_user_model()
 
 
 class BazaarCategoryCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1145,6 +1150,9 @@ class MyBazaarListingAPIView(APIView):
         })
         
 class BazaarPlanCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1255,6 +1263,9 @@ class BazaarPlanListAPIView(APIView):
         }) 
         
 class BazaarPricingCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2098,7 +2109,9 @@ class BazaarVerifyPaymentAPIView(APIView):
 
   
 class BazaarSubCategoryCreateAPIView(APIView):
-
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2198,6 +2211,9 @@ class BazaarSubCategoryListAPIView(APIView):
         
         
 class BazaarSubCategoryDeleteAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def delete(self, request):
 
@@ -2256,6 +2272,9 @@ class BazaarSubCategoryDeleteAPIView(APIView):
         
         
 class BazaarAttributeCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2642,6 +2661,9 @@ class BazaarEnquiryCreateAPIView(APIView):
                     
         
 class BazaarEnquiryListAPIView(APIView):
+    # The caller's own enquiries: login required.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -2675,6 +2697,9 @@ class BazaarEnquiryListAPIView(APIView):
         
         
 class BazaarSettingsCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2763,6 +2788,9 @@ class BazaarSettingsListAPIView(APIView):
             
             
 class BazaarSettingsUpdateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def put(self, request):
 
@@ -2900,6 +2928,10 @@ def get_communication_settings():
 # ============================================================
 
 class BazaarCommunicationPlanCreateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -2969,6 +3001,10 @@ class BazaarCommunicationPlanListAPIView(APIView):
 # ============================================================
 
 class BazaarCommunicationPlanUpdateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -3084,6 +3120,10 @@ class BazaarCommunicationSettingsDetailAPIView(APIView):
 # ============================================================
 
 class BazaarCommunicationSettingsUpdateAPIView(APIView):
+    # Marketplace configuration changes: admins only (reads stay public).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAuthenticated]
 
     def post(self, request):

@@ -7,12 +7,18 @@ from django.shortcuts import render # type: ignore
 from rest_framework.views import APIView # type: ignore
 from rest_framework.response import Response # type: ignore
 from rest_framework import status # type: ignore
+from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
+from admin_profile.permissions import IsPlatformAdmin
 from .models import State,District,Taluka
 from .serializers import StateSerializer,DistrictSerializer,TalukaSerializer
 from django.shortcuts import get_object_or_404 # type: ignore
 
 # CREATE
 class StateCreateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
 
         data = request.data
@@ -44,6 +50,10 @@ class StateCreateAPIView(APIView):
 
 # UPDATE
 class StateUpdateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         state_id = request.data.get('id')
         state_instance = get_object_or_404(State, id=state_id)
@@ -149,6 +159,10 @@ class StateListAPIView(APIView):
 
 # RETRIEVE SINGLE
 class StateDeleteAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         state_id = request.data.get('id')
         state_instance = get_object_or_404(State, id=state_id)
@@ -167,6 +181,10 @@ class StateDeleteAPIView(APIView):
 from .models import State  # make sure this is imported
 
 class DistrictCreateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         data = request.data
 
@@ -220,6 +238,10 @@ class DistrictCreateAPIView(APIView):
 
 
 class DistrictUpdateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         district_id = request.data.get('id')
         if not district_id:
@@ -295,6 +317,10 @@ class DistrictListAPIView(APIView):
 
 # DELETE (SOFT DELETE)
 class DistrictDeleteAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         district_id = request.data.get('id')
         district_instance = get_object_or_404(District, id=district_id)
@@ -313,6 +339,10 @@ class DistrictDeleteAPIView(APIView):
 # CREATE
 
 class TalukaCreateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         state_id = request.data.get('state')
         district_id = request.data.get('district')
@@ -367,6 +397,10 @@ class TalukaCreateAPIView(APIView):
 
 # UPDATE
 class TalukaUpdateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         taluka_id = request.data.get('id')
         if not taluka_id:
@@ -416,6 +450,10 @@ class TalukaListActiveAPIView(APIView):
 
 # DELETE (Soft delete)
 class TalukaDeleteAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         taluka_id = request.data.get('id')
         taluka_instance = get_object_or_404(Taluka, id=taluka_id)
@@ -443,6 +481,10 @@ from rest_framework import status
 
 
 class VillageCreateAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         state_id = request.data.get('state')
         district_id = request.data.get('district')
@@ -488,6 +530,10 @@ class VillageCreateAPIView(APIView):
         }, status=status.HTTP_400_BAD_REQUEST)
     
 class VillageDeleteAPIView(APIView):
+    # Master data changes: admins only (reads stay public for dropdowns).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def delete(self, request):
         state_id = request.data.get('state')
         district_id = request.data.get('district')

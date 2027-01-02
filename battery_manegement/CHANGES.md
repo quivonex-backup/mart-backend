@@ -1,19 +1,18 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 42 — Block admin role on public sign-up (AUDIT C4) (2027-01-02)
+## Iteration: 43 — Secure master-data changes (2027-01-02)
 
-Goal: anyone with a verified email code could create an admin account by choosing the Admin role in a public sign-up.
+Goal: AUDIT C1 — anyone could create, rename or delete states, districts, talukas, villages and the OLX marketplace plans, pricing, categories, attributes and settings.
 
 Files changed:
-- `admin_profile/permissions.py`: added `is_admin_role(role)` (role name `Admin`, case-insensitive).
-- `enquiry/views.py` (`CompleteMarketingPartnerRegistrationAPIView`, `enquiry/partner/complete-registration/`): returns 400 `This role cannot be assigned through registration.` when the requested role is Admin.
-- `accounts/serializers.py` (`UserRegisterSerializer`, used by the public `accounts/register/`): `role` field validation rejects the Admin role with the same message.
-- `accounts/tests.py`: 3 tests (serializer rejects Admin, still accepts another role; partner registration rejects Admin, creates no user, and still works with another role).
-- `AUDIT.md` (C4 marked fixed, with a follow-up), this file.
+- `state/views.py`: admin only (JWT + `IsPlatformAdmin`): State, District and Taluka create/update/delete, Village create/delete. The read endpoints (`get_state`, `get_districts`, `get_talukas`, `get_villages`, `*_retrieve`, `*_retrieveAll*`) stay public because registration and address forms need them.
+- `olx/views.py`: admin only: attribute, category, subcategory create; subcategory delete; plan create; pricing create; settings create/update; communication-plan create/update; communication-settings update. Reads (lists of plans, pricing, categories, settings, communication settings, listings) stay public. `olx/enquiries/` (the caller's own enquiries) now needs a login — it already filtered by `request.user`, so anonymous calls failed with a server error.
+- `state/tests.py`, `olx/tests.py` (4 tests in total: every write view rejects anonymous/normal user and lets an admin through; dropdown reads stay public; own-enquiries needs login).
+- `PUBLIC_ENDPOINTS.md` regenerated (178 -> 155 public), `AUDIT.md`, `FRONTEND_UPDATES.md`, this file. Logic and responses unchanged.
 
-Behaviour impact: only the Admin role is refused on these two public endpoints; all other roles are accepted exactly as before, and no role-less behaviour changed. Admins are created through the admin-only `admin/create/`.
+Behaviour impact: these create/update/delete URLs need an admin token (anonymous 401, others 403). Any non-admin screen that edits master data will now fail.
 Migrations: none. Env vars: none.
 
-Verification: `python manage.py test core product accounts admin_profile AI enquiry agreement commission shiprocket payment order state` — 114 tests OK on SQLite; `manage.py check` clean; no migration drift.
+Verification: `python manage.py test core product accounts admin_profile AI enquiry agreement commission shiprocket payment order state olx` — 118 tests OK on SQLite; `manage.py check` clean.
 
-Not verified: against MySQL. **Action for the owner:** review existing users with the Admin role for accounts created through these endpoints before this fix.
+Still open (PUBLIC_ENDPOINTS.md): FCM test, `AI/admin/*` dashboards, real_estate PropertyUpdate/Approve, remaining list endpoints (listed in the file).
