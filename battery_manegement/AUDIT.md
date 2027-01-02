@@ -76,3 +76,23 @@ Verified: `manage.py check` clean, no missing migrations, `shiprocket.tests` 10/
 
 ### MEDIUM (found iteration 44, not fixed)
 - `real_estate` `PropertyEnquiryMultipalFilterListAPIView` (`enquiries/filter/`) always crashes with a 500: it calls `select_related("assigned_agent")`, but `PropertyEnquiry` has no such field (choices: property, customer, assigned_channel_partner), and filters on `assigned_agent_id`. It was unusable before and is now also admin-only. Needs a decision on what `assigned_agent` should map to.
+
+## Review of the remaining 134 public endpoints (iteration 45, read-only, 2027-01-02)
+Checked by reading the code. Not yet fixed; proposed order below.
+
+**High — writes or bulk actions with no login**
+- `product/product-active-inactive/`, `product/approved_product_delete/` (hard-deletes an approved product), `product/unit/soft-delete/`, `company/company/soft-delete/`, `company/company/restore/`, `company/suppliers/create|update`, `company/supplier/delete/`: anyone can hide or delete any product, company or supplier by id.
+- `product/api/products/create/`: public; takes the company from the request and saves the product with `is_active=True` plus S3 uploads (spam and storage cost). Needs: login + company owner or admin.
+- `businessman/businessman/send-email/` (bulk marketing email to the stored businessmen, `limit`/`resend`) and `businessman/csv-upload/`: anyone can trigger bulk email (spam, sender reputation, email quota) or import data. Admin only.
+- `admin_profile/roles/*` (create/update/soft-delete/list/detail), `admin_profile/subscription-plans/create`, `payment/customer-subscription-plans/create|update`, `payment/property-subscription-plan/create|update`, `product/boosting/plans/create`, `franchicies/franchise-plan/create`, `franchicies/franchise/create`, `admin_profile/upload_image*` (5), `product/pending-products/`: admin tools with no login. Roles are the most serious (anyone can change role names/permissions). Admin only.
+- **OTP endpoints have no rate limit and no attempt limit** (`accounts/send-otp`, `verify-otp`, `forgot-password/*`, `admin_profile/admin/*-otp`): a 6-digit code valid 5 minutes can be guessed by brute force, and the password reset only checks that *some* verified OTP row exists for the email. Add throttling and a max-attempts counter (new behaviour, needs approval).
+
+**Medium — personal or business data readable by anyone**
+- `company/company/all`, `company/company/single-retrieve`, `company/company/owner-list`, `franchicies/...public-list`, `enquiry/partner-companies` use `CompanySerializer` with `fields="__all__"`: email, phone, owner name, GST, PAN, registration number, address, pickup location, WhatsApp, user id. Needs a public serializer with only listing fields.
+- `contact/contact-us-list`, `loan/loan-enquiry/list`, `company/unpaid-companies/pending-amount`, `product/product/update-request-list`, `product/approved-products-without-agreement` (also sends email), `order/order-detail` (legacy `Order` model, items and prices by order id), `accounts/user-count`: admin-only candidates.
+- `AI/extract-property/` (LLM cost per call), referral-link generators (`GenerateReferralLink`, `PropertyEnquiryReferralLink` writes a row): login needed to stop abuse.
+
+**Checked and fine** (the scan flagged them): `shipping/shipping-status-callback` and both payment/commission webhooks verify a secret token/signature; `payment/customer-subscription/verify-payment` requires login; `admin_profile/places/nearby`, `product/product/recently-viewed` check authentication inside the view; catalog, state/olx reads, product/property browse, login/registration/OTP send are intentionally public.
+
+Suggested next batches: (1) product/company/supplier writes + product create, (2) roles/plans/upload-image/businessman admin tools, (3) `CompanySerializer` public vs private fields, (4) OTP throttling, (5) the medium admin-only lists.
+

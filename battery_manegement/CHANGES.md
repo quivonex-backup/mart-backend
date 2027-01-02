@@ -1,18 +1,11 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 44 — Secure AI admin, FCM test and real-estate administration (2027-01-02)
+## Iteration: 45 — Review of the remaining public endpoints (2027-01-02)
 
-Goal: AUDIT C1 — AI analytics/conversations/settings dashboards, AI image plan management, a real push-notification sender and real-estate approvals/creation were all public.
+Goal: read the 134 endpoints still public after iteration 44 and sort them into fix-next, data-exposure and fine-as-is.
 
-Files changed:
-- `AI/views.py`: admin only (JWT + `IsPlatformAdmin`): `AIAdminAnalytics`, `AIAdminConversationList`, `AIAdminConversationDetail`, `AIAdminDashboard`, `AIAdminMessageDetail`, `AIAdminSettings`, `AIAdminUsage`, and image-generation plan create / update / deactivate. (The plan list stays public so the app can show plans.)
-- `accounts/views.py`: `TestFCMNotificationAPIView` (`accounts/test-fcm-notification/`) is admin only; it sent a real push to any user id.
-- `real_estate/views.py`: admin only: `PropertyApprove`, `AmenityCreate`, `BuilderCreate`, `AssignPropertyEnquiry`, `PropertySubscriptionSettingCreate`, `RealEstateChannelPartnerCreate`, `RealEstatePropertyCommissionCreate`, and the all-enquiries lists `PropertyEnquiryList` and `PropertyEnquiryMultipalFilterList`. `PropertyUpdateAPIView` (`property-update/`) now needs a login and only the property's `agent`, its marketing partner's login or an admin may update it (403 otherwise).
-- `real_estate/tests.py` (2 tests), `PUBLIC_ENDPOINTS.md` regenerated (155 -> 134 public), `AUDIT.md`, `FRONTEND_UPDATES.md`, this file. Logic and responses unchanged.
+Files changed: `AUDIT.md` (new section "Review of the remaining 134 public endpoints") and `FRONTEND_UPDATES.md` (new section A: a to-do list per app — Flutter admin panel, Flutter company panel, Flutter e-commerce app, React website, marketing-partner screens — plus the "coming next" warning; old sections relabelled). No code, migrations or env vars changed.
 
-Behaviour impact: these URLs need a token (admin, or the property's agent/partner for property update). Property browse/list/detail, enquiry create, referral-link and `MyEnquiryMarketingPartnerList` endpoints stay public.
-Migrations: none. Env vars: none.
+Findings (details in AUDIT.md): unauthenticated writes on products, companies, suppliers, roles and plans; public bulk email (`businessman/send-email`); public product creation; company endpoints exposing every company field (GST, PAN, email, phone); OTP endpoints with no rate limit or attempt limit. Several scan hits were false positives (webhooks with tokens, views that check auth inside).
 
-Verification: `python manage.py test core product accounts admin_profile AI enquiry agreement commission shiprocket payment order state olx real_estate` — 120 tests OK on SQLite; `manage.py check` clean; no migration drift.
-
-Found, not fixed: `enquiries/filter/` always 500s (see AUDIT). Still open (PUBLIC_ENDPOINTS.md): remaining public lists, browse and login/registration endpoints (most are meant to be public).
+Verification: read-only review of the view code; nothing executed or changed.
