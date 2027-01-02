@@ -1262,10 +1262,10 @@ from battery_manegement.firebase import send_fcm_notification
  
  
 class TestFCMNotificationAPIView(APIView):
- 
-    authentication_classes = []
-    permission_classes = [AllowAny]
- 
+    # Sends a real push notification: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
  
         user_id = request.data.get("user_id")

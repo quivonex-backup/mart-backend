@@ -575,6 +575,10 @@ class AdminPagination(PageNumberPagination):
 # ============================================================
 
 class AIAdminDashboardAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -637,6 +641,10 @@ class AIAdminDashboardAPIView(APIView):
 # ============================================================
 
 class AIAdminSettingsAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -661,6 +669,10 @@ class AIAdminSettingsAPIView(APIView):
 # ============================================================
 
 class AIAdminConversationListAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -725,6 +737,10 @@ class AIAdminConversationListAPIView(APIView):
 # ============================================================
 
 class AIAdminConversationDetailAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -766,6 +782,10 @@ class AIAdminConversationDetailAPIView(APIView):
 # ============================================================
 
 class AIAdminMessageDetailAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -792,6 +812,10 @@ class AIAdminMessageDetailAPIView(APIView):
 # ============================================================
 
 class AIAdminAnalyticsAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -852,6 +876,10 @@ class AIAdminAnalyticsAPIView(APIView):
 # ============================================================
 
 class AIAdminUsageAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # authentication_classes = [JWTAuthentication]
     # permission_classes = [IsAuthenticated]
 
@@ -1085,6 +1113,10 @@ def _subscription_queryset(user):
     )
 
 class AIImageGenerationPlanCreateAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAdminUser]
 
     def post(self, request):
@@ -1107,6 +1139,10 @@ class AIImageGenerationPlanListAPIView(APIView):
                             serializer.data)
 
 class AIImageGenerationPlanUpdateAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAdminUser]
 
     def post(self, request):
@@ -1131,6 +1167,10 @@ class AIImageGenerationPlanUpdateAPIView(APIView):
                             AIImageGenerationPlanSerializer(plan).data)
 
 class AIImageGenerationPlanDeactivateAPIView(APIView):
+    # Admin tools: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # permission_classes = [IsAdminUser]
 
     def post(self, request):

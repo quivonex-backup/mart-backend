@@ -12,6 +12,7 @@ from .models import Amenity, Property, PropertyEnquiry, Builder
 from .serializers import AmenityCreateSerializer, ApprovedPropertyListSerializer, PropertyDetailSerializer, PropertyEnquiryCreateSerializer
 from .serializers import (PropertyEnquiryFilterSerializer)
 from rest_framework.permissions import IsAuthenticated
+from admin_profile.permissions import IsPlatformAdmin, is_platform_admin
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .serializers import BuilderSerializer
 from django.utils import timezone
@@ -39,6 +40,9 @@ razorpay_client = razorpay.Client(
 
 
 class BuilderCreateAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -158,6 +162,9 @@ class BuilderListAPIView(APIView):
         )
 
 class AmenityCreateAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         serializer = AmenityCreateSerializer(data=request.data)
@@ -1190,9 +1197,9 @@ from rest_framework.parsers import (
 
 
 class PropertyUpdateAPIView(APIView):
-
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    # Login required; the property's agent, its marketing partner or an admin (checked in update_property).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     parser_classes = [
         MultiPartParser,
@@ -1263,6 +1270,22 @@ class PropertyUpdateAPIView(APIView):
                         "message": "Property not found"
                     },
                     status=status.HTTP_404_NOT_FOUND
+                )
+
+            # Only the property's agent, its marketing partner or an admin.
+            user = request.user
+            partner = property_obj.marketing_partner
+            if not (
+                is_platform_admin(user)
+                or (property_obj.agent_id and property_obj.agent_id == user.id)
+                or (partner and partner.user_id and partner.user_id == user.id)
+            ):
+                return Response(
+                    {
+                        "success": False,
+                        "message": "You are not allowed to update this property."
+                    },
+                    status=status.HTTP_403_FORBIDDEN
                 )
 
             # =======================================
@@ -1508,6 +1531,9 @@ class PropertyDetailAPIView(APIView):
         )
         
 class PropertySubscriptionSettingCreateAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1603,6 +1629,9 @@ class PropertySubscriptionSettingCreateAPIView(APIView):
             )
         
 class PropertyApproveAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2458,7 +2487,9 @@ class PropertyReferralLinkAPIView(APIView):
         
 
 class PropertyEnquiryListAPIView(APIView):
-
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -2489,6 +2520,9 @@ class PropertyEnquiryListAPIView(APIView):
 
 
 class PropertyEnquiryMultipalFilterListAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -3618,6 +3652,10 @@ class RealEstateChatAPIView(APIView):
 
 
 class RealEstateChannelPartnerCreateAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         serializer = RealEstateChannelPartnerSerializer(
             data=request.data
@@ -3682,6 +3720,9 @@ from .serializers import (
 
 
 class RealEstatePropertyCommissionCreateAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -4045,6 +4086,9 @@ class MyEnquiryMarketingPartnerListAPIView(APIView):
         }, status=status.HTTP_200_OK)     
         
 class AssignPropertyEnquiryAPIView(APIView):
+    # Real-estate administration and all-records lists: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
