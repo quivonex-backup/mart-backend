@@ -1,18 +1,19 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 41 — Secure approvals and agreement actions (2027-01-02)
+## Iteration: 42 — Block admin role on public sign-up (AUDIT C4) (2027-01-02)
 
-Goal: AUDIT C1 — anyone could approve or reject enquiries and partner applications, and create, approve, reject or terminate company and partner agreements (which drive company activation and commissions).
+Goal: anyone with a verified email code could create an admin account by choosing the Admin role in a public sign-up.
 
 Files changed:
-- `enquiry/views.py`: admin only (JWT + `IsPlatformAdmin`): `EnquiryApproveRejectAPIView` (`enquiry/enquiry/approve-reject/`), `RejectMarketingPartnerAPIView` (`partner/reject/`), `SendToCompanyAPIView` (`enquiry/send-to-company/`).
-- `agreement/views.py`: admin only: `CompanyAgreementCreateAPIView`, `CompanyAgreementStatusAPIView` (approve/reject), `CompanyAgreementTerminateAPIView`, `MarketingPartnerAgreementCreateAPIView`, `MarketingPartnerAgreementStatusAPIView`, `MarketingPartnerAgreementTerminateAPIView`. The company and partner *sign* endpoints were already login-protected and are unchanged.
-- `enquiry/tests.py` (1 test: all nine reject anonymous and non-admin, admin passes the gate), `PUBLIC_ENDPOINTS.md` regenerated (187 -> 178 public), `AUDIT.md` (C1 update and new item **C4**), `FRONTEND_UPDATES.md`, this file. Logic and responses unchanged.
+- `admin_profile/permissions.py`: added `is_admin_role(role)` (role name `Admin`, case-insensitive).
+- `enquiry/views.py` (`CompleteMarketingPartnerRegistrationAPIView`, `enquiry/partner/complete-registration/`): returns 400 `This role cannot be assigned through registration.` when the requested role is Admin.
+- `accounts/serializers.py` (`UserRegisterSerializer`, used by the public `accounts/register/`): `role` field validation rejects the Admin role with the same message.
+- `accounts/tests.py`: 3 tests (serializer rejects Admin, still accepts another role; partner registration rejects Admin, creates no user, and still works with another role).
+- `AUDIT.md` (C4 marked fixed, with a follow-up), this file.
 
-Behaviour impact: the nine URLs need an admin token (anonymous 401, others 403). Left public on purpose: the enquiry/partner/product-enquiry create endpoints and `partner/complete-registration/` (public sign-up flow).
+Behaviour impact: only the Admin role is refused on these two public endpoints; all other roles are accepted exactly as before, and no role-less behaviour changed. Admins are created through the admin-only `admin/create/`.
 Migrations: none. Env vars: none.
 
-Verification: `python manage.py test core product accounts admin_profile AI enquiry agreement commission shiprocket payment order state` — 111 tests OK on SQLite; `manage.py check` clean.
+Verification: `python manage.py test core product accounts admin_profile AI enquiry agreement commission shiprocket payment order state` — 114 tests OK on SQLite; `manage.py check` clean; no migration drift.
 
-Found, not fixed: AUDIT C4 (partner sign-up accepts any role, including Admin).
-Still open (PUBLIC_ENDPOINTS.md): master-data create/update/delete in `state/*` and `olx/*`, FCM test, `AI/admin/*`, PropertyUpdate/Approve.
+Not verified: against MySQL. **Action for the owner:** review existing users with the Admin role for accounts created through these endpoints before this fix.

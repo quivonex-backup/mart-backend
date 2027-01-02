@@ -14,7 +14,7 @@ from .models import Uenquiry
 from rest_framework.permissions import IsAuthenticated # type: ignore
 from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
 from enquiry.access import can_access_company, can_access_partner
-from admin_profile.permissions import IsPlatformAdmin
+from admin_profile.permissions import IsPlatformAdmin, is_admin_role
 from .models import Enquiry, MarketingPartner, ProductEnquiry, Uenquiry, BankDetails
 from agreement.models import MarketingPartnerAgreement
 
@@ -915,6 +915,13 @@ class CompleteMarketingPartnerRegistrationAPIView(APIView):
                 "status": False,
                 "message": "Role not found"
             }, status=404)
+
+        # Public sign-up must never create an admin account.
+        if is_admin_role(role):
+            return Response({
+                "status": False,
+                "message": "This role cannot be assigned through registration."
+            }, status=400)
 
         # 🔹 CREATE USER
         user = User.objects.create(

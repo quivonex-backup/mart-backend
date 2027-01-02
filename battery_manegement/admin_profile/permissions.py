@@ -1,6 +1,11 @@
 from rest_framework.permissions import BasePermission
 
 
+def is_admin_role(role):
+    """True for the privileged ``Admin`` role (must never be self-assigned)."""
+    return bool(role and str(getattr(role, "role_name", "")).strip().lower() == "admin")
+
+
 def is_platform_admin(user):
     """Staff, superuser, or a user whose role is ``Admin``."""
     if not (user and user.is_authenticated):
