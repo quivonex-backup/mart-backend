@@ -180,6 +180,9 @@ class UenquiryListAPIView(APIView):
         
 
 class SendToCompanyAPIView(APIView):
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiry_id = request.data.get('id')
@@ -203,6 +206,9 @@ class SendToCompanyAPIView(APIView):
             }, status=status.HTTP_404_NOT_FOUND)  
             
 class EnquiryApproveRejectAPIView(APIView):
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiry_id = request.data.get('id')
@@ -971,6 +977,9 @@ QNX MART Team
         }, status=201)
 
 class RejectMarketingPartnerAPIView(APIView):
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 

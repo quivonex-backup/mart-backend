@@ -37,8 +37,9 @@ from agreement.pdf import (
 # ============  COMPANY AGREEMENT — 1. CREATE  ========================
 # =====================================================================
 class CompanyAgreementCreateAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -425,8 +426,9 @@ class CompanySignAgreementAPIView(APIView):
 # ============  COMPANY AGREEMENT — 4. ADMIN APPROVE / REJECT  ========
 # =====================================================================
 class CompanyAgreementStatusAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -756,6 +758,11 @@ class CompanyAgreementTerminateAPIView(APIView):
     Admin only (after removing auth — open for now).
     Allowed only when agreement_stage == 'finalized'.
     """
+
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     @transaction.atomic
     def post(self, request):
         try:
@@ -838,8 +845,10 @@ class CompanyAgreementTerminateAPIView(APIView):
 # ============  MARKETING PARTNER — 1. CREATE  ========================
 # =====================================================================
 class MarketingPartnerAgreementCreateAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     # parser_classes = [MultiPartParser, FormParser]
 
     @transaction.atomic
@@ -1171,8 +1180,9 @@ class MarketingPartnerSignAgreementAPIView(APIView):
 # ============  MARKETING PARTNER — 4. ADMIN APPROVE / REJECT  ========
 # =====================================================================
 class MarketingPartnerAgreementStatusAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -1473,6 +1483,11 @@ class MarketingPartnerAgreementTerminateAPIView(APIView):
     Admin only (after removing auth — open for now).
     Allowed only when agreement_stage == 'finalized'.
     """
+
+    # Approvals / status changes: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     @transaction.atomic
     def post(self, request):
         try:

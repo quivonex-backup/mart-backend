@@ -148,3 +148,19 @@ class EnquiryAndAgreementAccessTests(TestCase):
             self.assertIn(self.call("agreement.views", name, None, data).status_code, (401, 403), name)
             self.assertEqual(self.call("agreement.views", name, self.owner, data).status_code, 404, name)
 
+    def test_approval_and_agreement_actions_are_admin_only(self):
+        views = (
+            ("enquiry.views", "EnquiryApproveRejectAPIView"), ("enquiry.views", "RejectMarketingPartnerAPIView"),
+            ("enquiry.views", "SendToCompanyAPIView"),
+            ("agreement.views", "CompanyAgreementCreateAPIView"), ("agreement.views", "CompanyAgreementStatusAPIView"),
+            ("agreement.views", "CompanyAgreementTerminateAPIView"),
+            ("agreement.views", "MarketingPartnerAgreementCreateAPIView"),
+            ("agreement.views", "MarketingPartnerAgreementStatusAPIView"),
+            ("agreement.views", "MarketingPartnerAgreementTerminateAPIView"),
+        )
+        for module, name in views:
+            self.assertIn(self.call(module, name, None).status_code, (401, 403), name)
+            self.assertEqual(self.call(module, name, self.stranger).status_code, 403, name)
+            self.assertEqual(self.call(module, name, self.owner).status_code, 403, name)
+            self.assertNotIn(self.call(module, name, self.admin).status_code, (401, 403), name)
+
