@@ -1,10 +1,15 @@
-# Frontend update — what changed in the backend (2027-01-01)
+# Frontend update — what changed in the backend (2027-01-02)
 
-For the React buyer website and the Flutter admin app. Read this first; the older
-`FRONTEND_CHANGES_REACT.md` and `FRONTEND_CHANGES_FLUTTER_ADMIN.md` still describe the
-base flow. Everything below is already on `main` (`origin/main`); deploy + migrate before testing against a real server.
+For the React buyer website and the Flutter admin app. This is the single frontend document:
+sections 1-5 are what changed, section 6 is the base checkout/admin flow (it replaces the earlier
+per-app handoff files). Deploy and run the migrations before testing against a real server.
 
 Every protected call needs `Authorization: Bearer <access_token>` and `Content-Type: application/json`.
+
+**Read this first (applies to both apps)**
+1. **Admins must log in again** after the server update (section 3.5). Old admin tokens stop working correctly.
+2. **Many endpoints now require a login or an admin token** (section 1). Anything that used to work without a token on those URLs will get 401/403. Admin-only screens must use the admin token; customer/company apps must never call them.
+3. **More endpoints will be locked down soon** (a list of every still-public endpoint is in `PUBLIC_ENDPOINTS.md`). Always send the token on every call that concerns a user's own data, even where it is not required today.
 
 ## 1. Breaking changes (update your app or it will fail)
 
@@ -16,6 +21,13 @@ Every protected call needs `Authorization: Bearer <access_token>` and `Content-T
 | `POST /shipping/order-courier-rates/` | Any logged-in user | Only buyer / company owner / admin (else 403 `"You are not allowed to view rates for this order."`) | Handle 403. |
 | `POST /shipping/multi-company-checkout/` | — | **New 409 when stock is short** (see section 2) | Show the message; let the buyer reduce the quantity. |
 | `GET /order/test-shiprocket/` | Public | **Removed (404)** | Do not call it. |
+| `POST /admin_profile/admin/login/` | Token for the wrong account | Same request/response (+ `user.account_user_id`); tokens now belong to the admin's own account. **409** if the admin's email is also a customer account. | Admins log in again (3.5). |
+| `POST /admin_profile/admin/create/` | Public | **Admin token required** (401/403; 409 if email belongs to a customer) | Call it only from the logged-in admin app. |
+| `POST /accounts/users/`, `POST /admin_profile/admins/` | Public (all users' email/phone) | **Admin token required** | Admin panel only. |
+| `/product/approve/`, reject product, approve/reject product update | Public | **Admin token required** | Admin panel only. |
+| `payment/payment-setting/create/`, `payment/payment-setting/company-registration/update/` | Public | **Admin token required** | Admin panel only. |
+| `AI/image-generation/admin/cleanup/preview/` and `.../execute/` | Public | **Admin token required** | Admin panel only. |
+| `POST /commission/shiprocket/delivery-webhook/` | Public | Needs the Shiprocket `x-api-key` token **or** an admin token | Only if your admin app calls it: send the admin token. |
 
 ## 2. React buyer website
 
@@ -99,16 +111,42 @@ Cancelling a paid PREPAID order does **not** refund automatically. Add a *Refund
 - Admins with a role other than `Admin` can still log in but are not treated as platform admins (they will get 403 on admin-only endpoints).
 - `POST /admin_profile/admin/create/` now needs `Authorization: Bearer <admin access token>` (401/403 otherwise; 409 if the email belongs to a customer). Send the token from the logged-in admin.
 
+### 3.6 Admin-only lists and settings
 - **User lists are admin-only:** `POST /accounts/users/` and `POST /admin_profile/admins/` now need an admin token (401/403 otherwise). Customer/company apps must not call them; use them only from the admin panel after admin login.
 
-- **Admin-only now:** approve/reject product (`/product/approve/`, reject, approve/reject product update) and the payment price endpoints (`payment-setting/create/`, `payment-setting/company-registration/update/`). Send the admin access token; others get 401/403. Call them only from the admin panel.
+### 3.7 Admin-only actions (product moderation, prices, AI cleanup)
+- **Admin-only now:** approve/reject product (`/product/approve/`, reject, approve/reject product update) and the payment price endpoints (`payment-setting/create/`, `payment-setting/company-registration/update/`). Send the admin access token; others get 401/403. The same applies to the AI image cleanup preview/execute endpoints (`AI/image-generation/admin/cleanup/...`). Call them only from the admin panel.
 
 ## 4. Things that did NOT change
 `multi-company-checkout` request/201 response, `razorpay/create-order/`, `razorpay/verify-payment/`, `checkout-detail`, `ship-orders/` request shapes and admin-role rules (staff, superuser, or role `Admin`).
 
 ## 5. Please test
+0. Admin: log in again, then open a screen that calls an admin-only endpoint (user list, product approve, refunds list) — it must work; a customer token on the same URL must give 403.
 1. Log out → `shipping-rates` returns 401 and your UI prompts login.
 2. Add more quantity than stock → 409 message appears; reduce and succeed.
 3. Pay, close the tab right after Razorpay success, reopen → `checkout-detail` shows paid (needs the webhook configured on the server).
 4. Cancel as buyer, as another user (expect 403), and as admin.
 5. Admin: tap create-order twice, tap assign-awb twice → second is a clean 409 / `already_assigned`.
+6. Admin: cancel a paid PREPAID order, find it under *awaiting refund*, refund it (test mode), and check `status` becomes `processed`/`pending` and a second tap gives 409.
+7. Buyer: leave a PREPAID checkout unpaid past the time limit → `razorpay/create-order/` gives 409 "expired"; place the order again.
+
+## 6. Base flow reference (unchanged endpoints)
+
+Base URL is the configured API host. Every call: `Authorization: Bearer <access_token>`, `Content-Type: application/json`.
+
+### 6.1 Buyer (React): preview, checkout, payment, status
+1. **Preview shipping** — `POST /shipping/shipping-rates/` `{ "address_id": 16, "payment_method": "PREPAID", "items": [{ "product_id": 73, "quantity": 2 }, { "product_id": 61, "quantity": 1 }] }`. Needs the buyer token; use exactly the same address, payment method, product ids and quantities at checkout. (`product_ids` is still accepted for legacy callers but ignores quantities.)
+2. **Create checkout** — `POST /shipping/multi-company-checkout/` with the same body. One child order per seller company, each with its own pickup quote. Render the returned decimal strings; keep `checkout_id` (not only one `order_id`). Response `data`: `checkout_id, checkout_number, payment_method, subtotal, shipping_charge, total_amount, payment_status, orders[]` where each order has `order_id, order_number, company, pickup_location, subtotal, shipping_charge, total_amount, items[{product_id, name, quantity}]`. On an error (address not found, inactive product, incomplete pickup details, no courier, **409 stock**) show the backend `message` and do not go to payment.
+3. **COD** — send `"payment_method": "COD"`. Only local child orders are created; there is no Razorpay step. Show "awaiting confirmation" until an admin processes it.
+4. **PREPAID payment** — `POST /payment/razorpay/create-order/` `{ "checkout_id": 2 }`. Open Razorpay only after success, using `data.key_id`, `data.razorpay_order_id` (as `order_id`), `data.amount` (**paise**, not `amount_rupees`) and `data.currency`. Never compute the amount in React.
+5. **Verify** — after Razorpay's success callback: `POST /payment/razorpay/verify-payment/` `{ "checkout_id": 2, "razorpay_order_id": "...", "razorpay_payment_id": "...", "razorpay_signature": "..." }`. Only treat the payment as done after this responds (the server validates the signature and fetches the captured payment). The response has `payment_status` and per-order `shipping` (see 2.1c: waiting for admin, or Shiprocket order already created).
+6. **Refresh status** — `POST /shipping/checkout-detail/` `{ "checkout_id": 2 }` after payment and whenever the buyer reopens the order: payment status, each child order with `admin_confirmed`, `admin_confirmed_at`, `status`, items/totals, and shipment/AWB/tracking when they exist.
+- UI rules: show each seller as its own order/shipment group; format backend amounts as INR without recomputing; disable duplicate payment submits while create-order/verify is pending; on Razorpay dismissal/failure keep the checkout unpaid and let the buyer retry `create-order`; show "Paid - awaiting confirmation" until `checkout-detail` reports progress; handle 400/404/409/502 with the backend `message` and keep per-company detail. Do not present the Shiprocket document as a final seller tax invoice (invoice amounts are still being verified).
+
+### 6.2 Admin (Flutter): review and fulfil
+1. **Load orders** — `POST /shipping/ship-orders/` `{}`: COD orders and paid PREPAID orders, per company child order (payment method/status, company, items, buyer address, pickup and delivery pincode, totals, `admin_confirmed`, existing shipment). Unpaid PREPAID orders cannot be confirmed.
+2. **Create the Shiprocket order per child** — `POST /shipping/shiprocket-create-order/` `{ "order_id": <child id> }`, once per company order (two companies = two calls). Records the admin confirmation; read `shiprocket_response.shipment_id`. It sends all items (quantity, stored price, GST/HSN where available, shipping charge, COD amount). With auto-create on (2.1c) PREPAID orders may already be confirmed.
+3. **Assign AWB** — `POST /shipping/assign-awb/` `{ "shipment_id": "<id>" }` per shipment (blocked until the order is admin-confirmed). Show the result per company; on failure show `stage`/reason and allow a retry; do not mark a shipment ready without an AWB.
+4. **Check the buyer-visible state** with `POST /shipping/checkout-detail/`.
+- Rules: these calls need an admin token (staff, superuser or role `Admin`; others get 403); a PREPAID child needs `payment_status: true`; keep every child order's status separate (own pickup and shipment). Refunds and commission reversal are handled by the admin endpoints in 3.4.
+
