@@ -22,6 +22,7 @@ from django.conf import settings # type: ignore
 
 from django.conf.urls.static import static # type: ignore
 
+from core import health as core_health
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('admin_profile/', include('admin_profile.urls')),  # Include admin_profile app URLs
@@ -46,6 +47,8 @@ urlpatterns = [
     path('AI/', include('AI.urls')),  # Include AI app URLs
     path('commission/', include('commission.urls')),  # Include commission app URLs
     path('businessman/', include('businessman.urls')),  # Include businessman app URLs  
+    path('health/', core_health.live, name='health'),
+    path('health/ready/', core_health.ready, name='health-ready'),
 
 ]
 if settings.DEBUG:

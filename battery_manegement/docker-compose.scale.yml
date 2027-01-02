@@ -1,0 +1,74 @@
+# Reference load-balanced stack (NOT the dev compose file).
+#   docker compose -f docker-compose.scale.yml up -d --build --scale web=3
+# Needs a .env with production values (DJANGO_ENV=production, DB_PASSWORD, ...).
+# Set in .env: DB_HOST=db  REDIS_URL=redis://redis:6379/1  BEHIND_PROXY=True
+# Put TLS in front (ALB / Cloudflare / certbot); point it at nginx port 80.
+# Not verified against a live Docker host yet - test in staging first.
+
+services:
+  db:
+    image: mysql:8.0
+    restart: always
+    command: --max-connections=300
+    env_file: .env
+    environment:
+      - MYSQL_DATABASE=${DB_NAME:-mart_db}
+      - MYSQL_ROOT_PASSWORD=${DB_PASSWORD}
+    volumes: [mysql_data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${DB_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+  # One-shot release step: migrations + static files. Runs once, not per web replica.
+  release:
+    build: .
+    env_file: .env
+    environment: &appenv
+      - DB_HOST=db
+      - REDIS_URL=redis://redis:6379/1
+      - BEHIND_PROXY=True
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    volumes: [static:/app/staticfiles]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_started}
+
+  web:                       # scale this: --scale web=N
+    build: .
+    restart: always
+    env_file: .env
+    environment: *appenv
+    expose: ["8000"]
+    depends_on:
+      release: {condition: service_completed_successfully}
+
+  # Exactly ONE scheduler, never one per web replica.
+  scheduler:
+    build: .
+    restart: always
+    env_file: .env
+    environment: *appenv
+    command: sh -c "while true; do python manage.py expire_unpaid_checkouts; python manage.py expire_products; sleep 600; done"
+    depends_on:
+      release: {condition: service_completed_successfully}
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: always
+    ports: ["80:80"]
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro
+      - static:/var/www/static:ro
+    depends_on: [web]
+
+volumes:
+  mysql_data:
+  static:

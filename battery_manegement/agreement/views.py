@@ -9,7 +9,7 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from admin_profile.permissions import IsPlatformAdmin
+from admin_profile.permissions import IsAdminOrSupport, IsPlatformAdmin
 from enquiry.access import can_access_company, can_access_partner
 from django.conf import settings
 from django.http import HttpResponse
@@ -233,7 +233,7 @@ class CompanyAgreementCreateAPIView(APIView):
 class CompanyAgreementListAPIView(APIView):
     # All agreements: admins only (companies/partners use the My... endpoints).
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         try:
@@ -996,7 +996,7 @@ class MarketingPartnerAgreementCreateAPIView(APIView):
 class MarketingPartnerAgreementListAPIView(APIView):
     # All agreements: admins only (companies/partners use the My... endpoints).
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         try:

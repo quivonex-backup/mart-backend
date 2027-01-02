@@ -27,3 +27,10 @@ COPY . /app/
 
 # Open up port 8000 for standard web traffic
 EXPOSE 8000
+
+# Production entrypoint (docker-compose.yml still overrides this for local dev).
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "battery_manegement.wsgi:application"]
+
+# Liveness probe for orchestrators (no database access).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=3)" || exit 1

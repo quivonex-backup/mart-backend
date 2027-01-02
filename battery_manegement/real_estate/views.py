@@ -12,7 +12,7 @@ from .models import Amenity, Property, PropertyEnquiry, Builder
 from .serializers import AmenityCreateSerializer, ApprovedPropertyListSerializer, PropertyDetailSerializer, PropertyEnquiryCreateSerializer
 from .serializers import (PropertyEnquiryFilterSerializer)
 from rest_framework.permissions import IsAuthenticated
-from admin_profile.permissions import IsPlatformAdmin, is_platform_admin
+from admin_profile.permissions import IsAdminOrSupport, IsPlatformAdmin, is_platform_admin
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .serializers import BuilderSerializer
 from django.utils import timezone
@@ -2489,7 +2489,7 @@ class PropertyReferralLinkAPIView(APIView):
 class PropertyEnquiryListAPIView(APIView):
     # Real-estate administration and all-records lists: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 

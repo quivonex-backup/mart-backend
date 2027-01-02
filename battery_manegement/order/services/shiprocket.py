@@ -1,5 +1,8 @@
 from django.core.cache import cache
 import requests
+
+# Seconds to wait on Shiprocket before giving up (a hung call must not hold a worker).
+REQUEST_TIMEOUT = 30
 from django.conf import settings
 
 def get_shiprocket_token():
@@ -17,7 +20,7 @@ def get_shiprocket_token():
         "password": settings.SHIPROCKET_PASSWORD
     }
 
-    response = requests.post(url, json=payload)
+    response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
     data = response.json()
 
     token = data['token']
@@ -37,7 +40,7 @@ def calculate_shipping_rate(payload):
     }
 
     # 👉 directly dynamic params pass कर
-    response = requests.get(url, headers=headers, params=payload)
+    response = requests.get(url, headers=headers, params=payload, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -68,7 +71,7 @@ def create_order(order_payload):
         "Content-Type": "application/json"
     }
 
-    response = requests.post(url, headers=headers, json=order_payload)
+    response = requests.post(url, headers=headers, json=order_payload, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -87,7 +90,7 @@ def assign_courier(shipment_id, courier_id):
         "courier_id": courier_id
     }
 
-    response = requests.post(url, headers=headers, json=payload)
+    response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -105,7 +108,7 @@ def schedule_pickup(shipment_id):
         "shipment_id": [shipment_id]
     }
 
-    response = requests.post(url, headers=headers, json=payload)
+    response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -123,7 +126,7 @@ def generate_label(shipment_id):
         "shipment_id": [shipment_id]
     }
 
-    response = requests.post(url, headers=headers, json=payload)
+    response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -137,7 +140,7 @@ def track_order(shipment_id):
         "Authorization": f"Bearer {token}"
     }
 
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
     return response.json()
 
@@ -155,7 +158,7 @@ def cancel_order(shiprocket_order_id):
         "ids": [shiprocket_order_id]   # ✅ NO int() conversion
     }
 
-    response = requests.post(url, headers=headers, json=payload)
+    response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
 
     print("Cancel Response:", response.text)
 

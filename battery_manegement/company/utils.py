@@ -33,7 +33,8 @@ def send_upi_payout(amount, upi_id, name):
             settings.RAZORPAY_KEY_ID,
             settings.RAZORPAY_KEY_SECRET
         ),
-        json=payload
+        json=payload,
+        timeout=30,
     )
 
     print(response.json())

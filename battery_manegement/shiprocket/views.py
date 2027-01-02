@@ -10,7 +10,7 @@ from state.services.shiprocket import ShiprocketService, get_shipping_rates
 from state.services.shipping_package import calculate_package_dimensions
 from battery_manegement.firebase import send_fcm_notification
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from admin_profile.permissions import IsPlatformAdmin
+from admin_profile.permissions import IsAdminOrSupport, IsPlatformAdmin
 from rest_framework.permissions import IsAuthenticated
 from decimal import Decimal, ROUND_HALF_UP
 import random
@@ -3116,7 +3116,7 @@ def create_shiprocket_order_for_order(order, confirmed_by=None):
 class ShipmentListAPIView(APIView):
     # Shipping operations / all-orders lists: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         try:
@@ -6238,7 +6238,7 @@ from .models import ReturnOrder
 class ReturnShiprocketOrderListAPIView(APIView):
     # Shipping operations / all-orders lists: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -8793,7 +8793,7 @@ class PackingMaterialEnquiryCreateAPIView(APIView):
 class PackingMaterialEnquiryListAPIView(APIView):
     # Shipping operations / all-orders lists: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -8929,7 +8929,7 @@ class PackingMaterialEnquiryListAPIView(APIView):
 class DeliveredProductsListAPIView(APIView):
     # Shipping operations / all-orders lists: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 

@@ -1,6 +1,6 @@
 # Frontend update — what changed in the backend (2027-01-02)
 
-Single frontend document. **Start with section A: a to-do list for each of your four apps** — React website, Flutter admin panel, Flutter company admin panel, Flutter e-commerce app (plus the marketing-partner screens, wherever they live). Sections 1-5 are the detailed reference (every changed URL, new responses, test list) and section 6 is the base checkout/admin flow. Deploy the backend and run its migrations before testing against a real server.
+Single frontend document. **Start with section A: a to-do list for each of your four apps** — React website, Flutter **web** admin panel (Admin, Support and Marketing-partner logins), Flutter **web** company admin panel (company login only), Flutter e-commerce app. Sections 1-5 are the detailed reference (every changed URL, new responses, test list) and section 6 is the base checkout/admin flow. Deploy the backend and run its migrations before testing against a real server.
 
 Every protected call needs `Authorization: Bearer <access_token>` and `Content-Type: application/json`.
 
@@ -11,10 +11,24 @@ Every protected call needs `Authorization: Bearer <access_token>` and `Content-T
 **Rules for every app**
 1. **Send the token on every call that concerns a user's data**, even if a URL still works without it today — more endpoints are being locked (see "Coming next" at the end of A).
 2. **Handle these responses everywhere:** `401` → token missing/expired → refresh with `accounts/refresh-token/`, else send to login. `403` → "you are not allowed" → show the backend `message`, do not retry. `409` → conflict (stock, already done, expired checkout) → show the `message`. `429` → too many requests → wait and debounce. Never show raw errors.
-3. **Admin URLs are for the admin panel only.** The role must be exactly `Admin` (or Django staff/superuser). The customer app, company panel and website must never call them (they would get 403).
+3. **Plan for load.** Under heavy traffic the server may answer `502`/`503`/`504` or `429`. Retry only safe reads (GET-like list/detail calls) with exponential backoff (1s, 2s, 4s, max 3 tries). **Never auto-retry** payment, checkout, cancel or any create call — check the order/payment status first (`checkout-detail`) to avoid duplicates. Set client timeouts of about 30 s (AI image generation: 120 s) and show a friendly "please try again" message. Big list endpoints will be paginated later; do not assume you always receive every record.
+4. **Browser apps (React and both Flutter web panels) need CORS.** Give the backend team the exact production origins (scheme + host + port) of the website, admin panel and company panel so they can be listed in `CORS_ALLOWED_ORIGINS`; the server refuses `allow all origins` in production.
+5. **Admin URLs are for the admin role only** (Admin login, not Support or Marketing partner). The role must be exactly `Admin` (or Django staff/superuser). The customer app, company panel and website must never call them (they would get 403).
 
-### A1. Flutter admin panel
-- **Log in again.** After the update every admin must sign in again (`admin_profile/admin/login/`, same request/response plus `user.account_user_id`). Store and use the new token. If login returns **409**, the admin's email is also a customer account: tell the owner to change one of them.
+### A1. Flutter web admin panel (Admin, Support and Marketing-partner logins)
+**Who logs in how (from the backend code):**
+| Login | Endpoint | Token belongs to | Can call admin-only URLs? |
+|---|---|---|---|
+| Admin | `POST /admin_profile/admin/login/` (role `Admin`) | staff account | **Yes** |
+| Support (any non-`Admin` role created in the admin area) | same endpoint | normal, non-staff account | **No — 403 today** (see below) |
+| Marketing partner / head | `POST /accounts/login/` (with `role`) | the partner's own account | No — only their own partner data (A5) |
+
+**Support login — no change needed in the app.** Keep the ADMIN / SUPPORT / MARKETING PARTNER dropdown and the same login calls. Access is decided by the user's real role stored on the server (the dropdown choice is not what grants access). Support can **read** the admin lists and counts (enquiry and partner lists, agreement lists, shipments / delivered / return / packing lists, real-estate enquiries). Support gets **403** on anything that changes data or moves money (approve/reject, agreement create/terminate, refunds, labels/manifests/pickups, user and role lists, bank details, master data, AI admin) — hide those buttons for Support and show "You don't have access" on 403. If Support needs more screens, tell the backend team which ones (one line per endpoint). The backend needs the exact Support role name in its `SUPPORT_ROLE_NAMES` setting (default `support`).
+
+**Marketing-partner login — action needed.** A partner now sees only their own data. Screens that listed *all* partners, enquiries or companies (for example `approved-marketing-partners/list`, `enquiry_list`) return 403 for a partner; use the partner-scoped endpoints in A5 instead.
+
+**Flutter web specifics.** A browser app is subject to CORS: the backend must have your admin, company and website origins in `CORS_ALLOWED_ORIGINS` (and `CSRF_TRUSTED_ORIGINS`), otherwise every call fails in the browser with a network/CORS error even though the API works in Postman. Agreement/label/manifest PDFs come back from a **POST** with the Bearer token, so download the bytes (`responseType: bytes`) and open them as a blob/download — you cannot just open the URL in a new tab.
+- **Log in again.** After the update every admin and Support user must sign in again (`admin_profile/admin/login/`, same request/response plus `user.account_user_id`). Store and use the new token. If login returns **409**, the admin's email is also a customer account: tell the owner to change one of them.
 - **Send the admin token on all of these** (they were public; now 401/403 without it):
   - Users/roles data: `accounts/users/`, `admin_profile/admins/`, `admin_profile/admin/create/`.
   - Product and payment moderation: `product/approve/`, reject, approve/reject product update, `payment/payment-setting/create/`, `payment-setting/company-registration/update/`.
@@ -27,7 +41,7 @@ Every protected call needs `Authorization: Bearer <access_token>` and `Content-T
 - **Order fulfilment changes** (3.1-3.3): create-Shiprocket-order and assign-AWB are now double-tap safe (treat 409 / `already_assigned` as "done"); AWB fallback failures return reasons to show; with auto-create enabled, paid PREPAID orders may already be `CONFIRMED` (read `stage`, do not hard-code "awaiting admin").
 - `enquiries/filter/` returns a server error for everyone (existing backend bug, logged) — do not build a screen on it yet.
 
-### A2. Flutter company admin panel
+### A2. Flutter web company admin panel (company login only)
 - Sign in as the company owner and send **that token on every call**. What a company owner may do now: cancel **their own** orders, view courier rates and track shipments **for their own orders**, see **their own** enquiry counts (`company-wise-enquiry_complete-count`, `company-wise-product-enquiry-count` with their own `company_id`), download **their own** agreement PDF, use the `My...` agreement endpoints and sign agreements. Another company's id → `403`.
 - **Stop calling** the now admin-only URLs from this panel (you would get 403): label, manifest, pickup, cancel-pickup, manual-delivered, return-shipment creation, all-orders/delivered/return lists, all-enquiry lists, agreement `list`/`create`/`approve`/`terminate`. Use your own company-scoped screens (`company-return-orders`, `My...` lists) or ask the backend team for a company-scoped version if you need one.
 - **Stock matters now.** A product with stock 0 cannot be bought, and stock is reserved when a buyer checks out and released on cancel/expiry. Make sure companies can set stock on the product form; show low stock.
@@ -50,7 +64,8 @@ Every protected call needs `Authorization: Bearer <access_token>` and `Content-T
 - **Company pages:** the public company endpoints currently return every company field (email, phone, GST, PAN). Do not display or depend on fields beyond name, logo, description, address, website/social links — these will be removed from the public response soon.
 - Do not call any admin URL from the website.
 
-### A5. Marketing-partner screens (wherever they are built)
+### A5. Marketing-partner login inside the admin web panel
+(These screens live in the same Flutter web admin project as A1; the partner signs in with `accounts/login/`.)
 - Partner must be logged in with **their own account** for: `enquiry/bank-details/create|update/`, `retrieve-bank-details/`, `commission/marketing-partner/wallet/`, `marketing-partner/order-commission/`, `enquiry/partner-companies/`, `enquiry/referred-partners/`. Another partner's id → `403`. (An admin may pass any partner id.) The partner record must be linked to a login (`MarketingPartner.user`) — the backend team must check this for existing partners.
 - Bank-details update can no longer move the record to another partner (ignores `marketing_partner`).
 - The wallet screen used to crash with a 500; it now returns data.

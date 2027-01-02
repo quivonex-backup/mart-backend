@@ -86,6 +86,11 @@ CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS"
 )
 
+# Role names (comma separated, case-insensitive) that may use the read-only
+# admin lists/counts in addition to Admin. Everything that changes data stays
+# Admin-only.
+SUPPORT_ROLE_NAMES = env_list("SUPPORT_ROLE_NAMES", "support")
+
 CSRF_TRUSTED_ORIGINS = env_list(
     "CSRF_TRUSTED_ORIGINS",
     'https://satiable-marsupial-washbasin.ngrok-free.dev'
@@ -113,6 +118,38 @@ if IS_PRODUCTION:
 
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+
+
+# Behind a load balancer / reverse proxy (nginx, ALB): trust its headers so
+# request.is_secure() and absolute URLs use https and the real host.
+if env_bool("BEHIND_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = True
+
+
+# ==================================================
+# LOGGING (stdout, so container/LB log collectors pick it up)
+# ==================================================
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {
+            "format": "%(asctime)s %(levelname)s %(name)s %(message)s",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "standard",
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": os.getenv("LOG_LEVEL", "INFO"),
+    },
+}
 
 
 # ==================================================
@@ -225,6 +262,15 @@ DATABASES = {
             if IS_PRODUCTION
             else os.getenv("DB_PASSWORD", "")
         ),
+        # Reuse connections between requests (saves a MySQL handshake per
+        # request). Keep workers x threads x servers below MySQL max_connections.
+        "CONN_MAX_AGE": int(
+            os.getenv("DB_CONN_MAX_AGE", "60" if IS_PRODUCTION else "0")
+        ),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "10")),
+        },
     }
 }
 
@@ -279,6 +325,9 @@ USE_TZ = True
 # ==================================================
 
 STATIC_URL = "static/"
+
+# Target of `manage.py collectstatic` (serve it from nginx / a CDN).
+STATIC_ROOT = os.path.join(BASE_DIR, "staticfiles")
 
 MEDIA_URL = "/media/"
 
@@ -513,7 +562,23 @@ CACHES = {
 
             "CONNECTION_POOL_KWARGS": {
                 "protocol": 2,
+                "max_connections": int(
+                    os.getenv("REDIS_MAX_CONNECTIONS", "100")
+                ),
             },
+
+            # Fail fast instead of hanging every request if Redis is slow.
+            "SOCKET_CONNECT_TIMEOUT": float(
+                os.getenv("REDIS_CONNECT_TIMEOUT", "2")
+            ),
+            "SOCKET_TIMEOUT": float(
+                os.getenv("REDIS_SOCKET_TIMEOUT", "2")
+            ),
+
+            # Off by default. When True a Redis outage no longer raises on
+            # every cache call (cache misses instead); cache-based locks and
+            # throttles then fail open, so enable it only knowingly.
+            "IGNORE_EXCEPTIONS": env_bool("REDIS_IGNORE_EXCEPTIONS", False),
         },
     }
 }

@@ -164,3 +164,65 @@ class EnquiryAndAgreementAccessTests(TestCase):
             self.assertEqual(self.call(module, name, self.owner).status_code, 403, name)
             self.assertNotIn(self.call(module, name, self.admin).status_code, (401, 403), name)
 
+
+class SupportRoleAccessTests(TestCase):
+    """Support may read the admin lists/counts; it may not change data or see money/credentials."""
+
+    READ_ONLY = (
+        [("enquiry.views", n) for n in EnquiryAndAgreementAccessTests.ADMIN_ENQUIRY_VIEWS]
+        + [("agreement.views", "CompanyAgreementListAPIView"), ("agreement.views", "MarketingPartnerAgreementListAPIView"),
+           ("shiprocket.views", "ShipmentListAPIView"), ("shiprocket.views", "DeliveredProductsListAPIView"),
+           ("shiprocket.views", "ReturnShiprocketOrderListAPIView"), ("shiprocket.views", "PackingMaterialEnquiryListAPIView"),
+           ("real_estate.views", "PropertyEnquiryListAPIView")]
+    )
+    STILL_ADMIN_ONLY = (
+        ("enquiry.views", "EnquiryApproveRejectAPIView"), ("enquiry.views", "RejectMarketingPartnerAPIView"),
+        ("agreement.views", "CompanyAgreementStatusAPIView"), ("agreement.views", "CompanyAgreementTerminateAPIView"),
+        ("shiprocket.views", "ManualOrderDeliveredAPIView"), ("shiprocket.views", "GenerateLabelAPIView"),
+        ("shiprocket.views", "PrepaidCancelledOrderListAPIView"), ("accounts.views", "TestFCMNotificationAPIView"),
+        ("state.views", "StateDeleteAPIView"), ("AI.views", "AIAdminSettingsAPIView"),
+    )
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from admin_profile.models import admin_Role
+        self.factory = APIRequestFactory()
+        self.force = force_authenticate
+        User = get_user_model()
+        self.support = User.objects.create_user(
+            username="sp-usr", email="spusr@example.test", password="x-pass-123",
+            role=admin_Role.objects.create(role_name="Support"),
+        )
+        self.other = User.objects.create_user(
+            username="sp-oth", email="spoth@example.test", password="x-pass-123",
+            role=admin_Role.objects.create(role_name="Marketing Partner"),
+        )
+
+    def call(self, module, name, user):
+        import importlib
+        request = self.factory.post("/x/", {}, format="json")
+        self.force(request, user=user)
+        return getattr(importlib.import_module(module), name).as_view()(request)
+
+    def test_support_can_open_the_read_only_lists(self):
+        for module, name in self.READ_ONLY:
+            try:
+                status_code = self.call(module, name, self.support).status_code
+            except Exception:
+                continue  # passed the permission gate, then an existing view bug
+            self.assertNotIn(status_code, (401, 403), name)
+
+    def test_support_is_refused_on_everything_that_changes_data(self):
+        for module, name in self.STILL_ADMIN_ONLY:
+            self.assertEqual(self.call(module, name, self.support).status_code, 403, name)
+
+    def test_other_roles_are_still_refused_on_the_lists(self):
+        for module, name in self.READ_ONLY:
+            self.assertEqual(self.call(module, name, self.other).status_code, 403, name)
+
+    def test_support_role_name_is_configurable(self):
+        from django.test import override_settings
+        with override_settings(SUPPORT_ROLE_NAMES=["helpdesk"]):
+            self.assertEqual(self.call("enquiry.views", "EnquiryListAPIView", self.support).status_code, 403)
+

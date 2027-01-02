@@ -14,7 +14,7 @@ from .models import Uenquiry
 from rest_framework.permissions import IsAuthenticated # type: ignore
 from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
 from enquiry.access import can_access_company, can_access_partner
-from admin_profile.permissions import IsPlatformAdmin, is_admin_role
+from admin_profile.permissions import IsAdminOrSupport, IsPlatformAdmin, is_admin_role
 from .models import Enquiry, MarketingPartner, ProductEnquiry, Uenquiry, BankDetails
 from agreement.models import MarketingPartnerAgreement
 
@@ -85,7 +85,7 @@ class EnquiryCreateAPIView(APIView):
 class EnquiryListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -103,7 +103,7 @@ class EnquiryListAPIView(APIView):
 class EnquirycountListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -126,7 +126,7 @@ class EnquirycountListAPIView(APIView):
 class LatestEnquiryListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -165,7 +165,7 @@ class UenquiryCreateAPIView(APIView):
 class UenquiryListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = Uenquiry.objects.all().order_by('-created_at')
@@ -244,7 +244,7 @@ class EnquiryApproveRejectAPIView(APIView):
 class ApprovedEnquiryList(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(status="approved").order_by('-created_at')
@@ -300,7 +300,7 @@ class SentToCompanyListAPIView(APIView):
 class LatestUEnquiryListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -580,7 +580,7 @@ from rest_framework import status
 class CompanyProductEnquiryListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1047,7 +1047,7 @@ Quivonex Solutions
 class MarketingHeadListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1184,7 +1184,7 @@ class ReferredMarketingPartnersAPIView(APIView):
 class MarketingPartnerListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1207,7 +1207,7 @@ class MarketingPartnerListAPIView(APIView):
 class ApprovedMarketingPartnerListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1231,7 +1231,7 @@ class ApprovedMarketingPartnerListAPIView(APIView):
 class ApprovedMarketingPartnerCountAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1673,7 +1673,7 @@ class ProductEnquiryDispatchedRetrieveAPIView(APIView):
 class ProductEnquiryDispatchedRetrieveAllAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(is_dispatched=True).order_by('-created_at')
@@ -1731,7 +1731,7 @@ class ProductEnquiryDeliveredUpdateAPIView(APIView):
 class ProductEnquiryDeliveredListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1752,7 +1752,7 @@ class ProductEnquiryDeliveredListAPIView(APIView):
 class ProductEnquiryDeliveredListAllAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1774,7 +1774,7 @@ class ProductEnquiryDeliveredListAllAPIView(APIView):
 class CompletedProductEnquiryAllListAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1801,7 +1801,7 @@ class CompletedProductEnquiryAllListAPIView(APIView):
 class ProductEnquiryCountAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
@@ -1873,7 +1873,7 @@ class CompanyWiseProductEnquiryCountAPIView(APIView):
 class ProductEnquiryCompleteCountAPIView(APIView):
     # Enquiry/partner lists and counts: admins only.
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsPlatformAdmin]
+    permission_classes = [IsAdminOrSupport]
 
     def post(self, request):
 
