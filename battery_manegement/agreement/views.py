@@ -9,6 +9,8 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from admin_profile.permissions import IsPlatformAdmin
+from enquiry.access import can_access_company, can_access_partner
 from django.conf import settings
 from django.http import HttpResponse
 
@@ -228,8 +230,9 @@ class CompanyAgreementCreateAPIView(APIView):
 # ============  COMPANY AGREEMENT — 2. ADMIN LIST  ====================
 # =====================================================================
 class CompanyAgreementListAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # All agreements: admins only (companies/partners use the My... endpoints).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -695,8 +698,9 @@ class MyCompanyAgreementListAPIView(APIView):
 # ============  COMPANY AGREEMENT — 7. DOWNLOAD  ======================
 # =====================================================================
 class CompanyAgreementDownloadAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # That agreement's company/partner login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         agreement_id = request.data.get("agreement_id")
@@ -717,6 +721,12 @@ class CompanyAgreementDownloadAPIView(APIView):
             return Response(
                 {"success": False, "message": "Agreement not found."},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_access_company(request.user, agreement.company):
+            return Response(
+                {"success": False, "message": "You are not allowed to download this agreement."},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         try:
@@ -975,8 +985,9 @@ class MarketingPartnerAgreementCreateAPIView(APIView):
 # ============  MARKETING PARTNER — 2. ADMIN LIST  ====================
 # =====================================================================
 class MarketingPartnerAgreementListAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # All agreements: admins only (companies/partners use the My... endpoints).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         try:
@@ -1404,8 +1415,9 @@ class MyMarketingPartnerAgreementListAllAPIView(APIView):
 # ============  MARKETING PARTNER — 7. DOWNLOAD  ======================
 # =====================================================================
 class MarketingPartnerAgreementDownloadAPIView(APIView):
-    authentication_classes = []
-    permission_classes = []
+    # That agreement's company/partner login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         agreement_id = request.data.get("agreement_id")
@@ -1425,6 +1437,12 @@ class MarketingPartnerAgreementDownloadAPIView(APIView):
             return Response(
                 {"success": False, "message": "Agreement not found."},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if not can_access_partner(request.user, agreement.marketing_partner):
+            return Response(
+                {"success": False, "message": "You are not allowed to download this agreement."},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         try:

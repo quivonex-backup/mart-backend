@@ -13,7 +13,8 @@ from .serializers import UenquirySerializer, BankDetailsSerializer
 from .models import Uenquiry
 from rest_framework.permissions import IsAuthenticated # type: ignore
 from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
-from enquiry.access import can_access_partner
+from enquiry.access import can_access_company, can_access_partner
+from admin_profile.permissions import IsPlatformAdmin
 from .models import Enquiry, MarketingPartner, ProductEnquiry, Uenquiry, BankDetails
 from agreement.models import MarketingPartnerAgreement
 
@@ -82,6 +83,9 @@ class EnquiryCreateAPIView(APIView):
 
 
 class EnquiryListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -97,6 +101,9 @@ class EnquiryListAPIView(APIView):
         }, status=status.HTTP_200_OK)
     
 class EnquirycountListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -117,6 +124,9 @@ class EnquirycountListAPIView(APIView):
 
 
 class LatestEnquiryListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -153,6 +163,9 @@ class UenquiryCreateAPIView(APIView):
     
 
 class UenquiryListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiries = Uenquiry.objects.all().order_by('-created_at')
@@ -223,6 +236,9 @@ class EnquiryApproveRejectAPIView(APIView):
             }, status=status.HTTP_404_NOT_FOUND)                    
 
 class ApprovedEnquiryList(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(status="approved").order_by('-created_at')
@@ -276,6 +292,9 @@ class SentToCompanyListAPIView(APIView):
         }, status=status.HTTP_200_OK)
         
 class LatestUEnquiryListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -553,6 +572,9 @@ from rest_framework.response import Response
 from rest_framework import status
 
 class CompanyProductEnquiryListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1007,6 +1029,9 @@ Quivonex Solutions
 
 
 class MarketingHeadListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1088,6 +1113,9 @@ class MyReferredMarketingPartnersAPIView(APIView):
 
 
 class ReferredMarketingPartnersAPIView(APIView):
+    # That company/partner's own login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -1111,6 +1139,12 @@ class ReferredMarketingPartnersAPIView(APIView):
                 "message": "Marketing head not found"
             }, status=status.HTTP_404_NOT_FOUND)
 
+        if not can_access_partner(request.user, marketing_head):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access this marketing partner."
+            }, status=status.HTTP_403_FORBIDDEN)
+
         # 🔹 Get referred partners
         partners = MarketingPartner.objects.filter(
             referred_by=marketing_head,
@@ -1132,6 +1166,9 @@ class ReferredMarketingPartnersAPIView(APIView):
 
 
 class MarketingPartnerListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1152,6 +1189,9 @@ class MarketingPartnerListAPIView(APIView):
         })    
         
 class ApprovedMarketingPartnerListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1173,6 +1213,9 @@ class ApprovedMarketingPartnerListAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 class ApprovedMarketingPartnerCountAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1291,6 +1334,9 @@ class MarketingHeadCompaniesAPIView(APIView):
 
 
 class PartnerCompaniesByIdAPIView(APIView):
+    # That company/partner's own login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -1313,6 +1359,12 @@ class PartnerCompaniesByIdAPIView(APIView):
                 "status": False,
                 "message": "Marketing partner not found"
             }, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_access_partner(request.user, partner):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access this marketing partner."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         # 🔹 Fetch companies using referral code
         companies = Company.objects.filter(
@@ -1603,7 +1655,10 @@ class ProductEnquiryDispatchedRetrieveAPIView(APIView):
         )        
         
 class ProductEnquiryDispatchedRetrieveAllAPIView(APIView):
-    
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
+
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(is_dispatched=True).order_by('-created_at')
 
@@ -1658,6 +1713,9 @@ class ProductEnquiryDeliveredUpdateAPIView(APIView):
             status=status.HTTP_200_OK
         )      
 class ProductEnquiryDeliveredListAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1676,6 +1734,9 @@ class ProductEnquiryDeliveredListAPIView(APIView):
         )
         
 class ProductEnquiryDeliveredListAllAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1695,7 +1756,9 @@ class ProductEnquiryDeliveredListAllAPIView(APIView):
         
                                
 class CompletedProductEnquiryAllListAPIView(APIView):
-   
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
         enquiries = ProductEnquiry.objects.filter(
@@ -1720,6 +1783,9 @@ class CompletedProductEnquiryAllListAPIView(APIView):
                                       
                                       
 class ProductEnquiryCountAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1740,6 +1806,9 @@ class ProductEnquiryCountAPIView(APIView):
         
         
 class CompanyWiseProductEnquiryCountAPIView(APIView):
+    # That company/partner's own login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         company_id = request.data.get("company_id")
@@ -1757,6 +1826,12 @@ class CompanyWiseProductEnquiryCountAPIView(APIView):
                 "status": False,
                 "message": "Company not found."
             }, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_access_company(request.user, company):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access this company."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         queryset = ProductEnquiry.objects.filter(
             product__company=company,
@@ -1780,6 +1855,9 @@ class CompanyWiseProductEnquiryCountAPIView(APIView):
         }, status=status.HTTP_200_OK)
         
 class ProductEnquiryCompleteCountAPIView(APIView):
+    # Enquiry/partner lists and counts: admins only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsPlatformAdmin]
 
     def post(self, request):
 
@@ -1799,6 +1877,9 @@ class ProductEnquiryCompleteCountAPIView(APIView):
         }, status=status.HTTP_200_OK)
                 
 class CompanyWiseEnquiryCountAPIView(APIView):
+    # That company/partner's own login or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         company_id = request.data.get("company_id")
@@ -1816,6 +1897,12 @@ class CompanyWiseEnquiryCountAPIView(APIView):
                 "status": False,
                 "message": "Company not found."
             }, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_access_company(request.user, company):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access this company."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         queryset = ProductEnquiry.objects.filter(
             product__company=company,
