@@ -13,6 +13,7 @@ from .serializers import UenquirySerializer, BankDetailsSerializer
 from .models import Uenquiry
 from rest_framework.permissions import IsAuthenticated # type: ignore
 from rest_framework_simplejwt.authentication import JWTAuthentication # type: ignore
+from enquiry.access import can_access_partner
 from .models import Enquiry, MarketingPartner, ProductEnquiry, Uenquiry, BankDetails
 from agreement.models import MarketingPartnerAgreement
 
@@ -387,6 +388,10 @@ class CreateProductEnquiryAPIView(APIView):
 
 class CreateBankDetailsAPIView(APIView):
 
+    # Only the partner themselves or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
 
         marketing_partner_id = request.data.get(
@@ -407,6 +412,12 @@ class CreateBankDetailsAPIView(APIView):
                 "status": False,
                 "message": "Marketing partner not found"
             }, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_access_partner(request.user, marketing_partner):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access these bank details."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         # =========================================
         # 🔥 ONE TO ONE CHECK
@@ -450,6 +461,10 @@ class CreateBankDetailsAPIView(APIView):
 
 class UpdateBankDetailsAPIView(APIView):
 
+    # Only the partner themselves or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
 
         bank_details_id = request.data.get("id")
@@ -469,9 +484,19 @@ class UpdateBankDetailsAPIView(APIView):
                 "message": "Bank Details not found"
             }, status=status.HTTP_404_NOT_FOUND)
 
+        if not can_access_partner(request.user, bank_details.marketing_partner):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access these bank details."
+            }, status=status.HTTP_403_FORBIDDEN)
+
+        # The owner of the bank details can never be changed through an update.
+        update_data = request.data.copy()
+        update_data.pop("marketing_partner", None)
+
         serializer = BankDetailsSerializer(
             bank_details,
-            data=request.data,
+            data=update_data,
             partial=True
         )
 
@@ -1311,6 +1336,10 @@ class PartnerCompaniesByIdAPIView(APIView):
         
 class RetrieveBankDetailsAPIView(APIView):
 
+    # Only the partner themselves or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
 
         marketing_partner_id = request.data.get(
@@ -1331,6 +1360,12 @@ class RetrieveBankDetailsAPIView(APIView):
                 "status": False,
                 "message": "Marketing partner not found"
             }, status=status.HTTP_404_NOT_FOUND)
+
+        if not can_access_partner(request.user, marketing_partner):
+            return Response({
+                "status": False,
+                "message": "You are not allowed to access these bank details."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         # =========================================
         # 🔥 GET BANK DETAILS

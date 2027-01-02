@@ -1,21 +1,20 @@
 # CHANGES.md — current iteration only
 
-## Iteration: 38 — Secure the Shiprocket operations (2027-01-02)
+## Iteration: 39 — Secure bank details and partner wallet (2027-01-02)
 
-Goal: AUDIT C1 — Shiprocket actions and all-orders lists were public. Anyone could mark any order DELIVERED (which lets commission be paid), print labels/manifests, request or cancel pickups, create return shipments, or list every buyer's orders including UPI IDs.
+Goal: AUDIT C1 — a marketing partner's bank account/UPI details and wallet/commission figures could be read by anyone, and anyone could create or overwrite bank details (a payout-redirect risk).
 
 Files changed:
-- `shiprocket/views.py`:
-  - **Admin only** (JWT + `IsPlatformAdmin`): `GenerateLabelAPIView`, `GenerateManifestAPIView`, `DownloadManifestAPIView`, `PickupRequestAPIView`, `CancelPickupAPIView`, `ManualOrderDeliveredAPIView` (`order/manual-delivered/`), `ReturnShiprocketOrderAPIView` (`return-order/create-shipment/`), `PrepaidCancelledOrderListAPIView`, `ReturnShiprocketOrderListAPIView`, `ShipmentListAPIView`, `DeliveredProductsListAPIView`, `PackingMaterialEnquiryListAPIView`.
-  - `TrackShipmentAPIView` (`track-shipment/`): login required, and only the buyer, the seller company's owner or an admin (else 403 `You are not allowed to track this shipment.`). It also saves the fetched tracking status, so it was a public write.
-  - `ShippingRateLocationAPIView` (`api/shiprocket/shipping-rates/`, pincode/weight estimate): left public on purpose (product-page estimate) but now throttled (30/min per user or IP, 429).
-  - Logic and responses are unchanged.
-- `shiprocket/tests.py` — 5 tests (every admin view rejects anonymous/buyer/company owner and lets an admin through; anonymous cannot mark delivered, admin can; tracking limited to buyer/company owner/admin).
-- `PUBLIC_ENDPOINTS.md` regenerated (230 -> 217 public), `AUDIT.md`, `FRONTEND_UPDATES.md`, this file.
+- `enquiry/access.py` (new): `can_access_partner(user, partner)` — true for an admin, or the login user linked to that `MarketingPartner` (`partner.user`).
+- `admin_profile/permissions.py`: added `is_platform_admin(user)` (same rule as before); `IsPlatformAdmin` now uses it.
+- `enquiry/views.py`: `CreateBankDetailsAPIView`, `UpdateBankDetailsAPIView`, `RetrieveBankDetailsAPIView` now need a JWT login and return 403 (`You are not allowed to access these bank details.`) unless the caller is that partner or an admin. The update also ignores a `marketing_partner` value in the body, so bank details can no longer be moved to another partner.
+- `commission/views.py`: `MarketingPartnerWalletDetailsAPIView` (`marketing-partner/wallet/`) and `MarketingPartnerOrderCommissionAPIView` (`marketing-partner/order-commission/`) need a JWT login and 403 for anyone but that partner or an admin. **Bug fixed on the way:** the wallet view used `Sum` and `Q` without importing them, so it crashed (500) whenever a wallet existed; added `from django.db.models import Q, Sum`.
+- `enquiry/tests.py`: 5 tests (anonymous/stranger/owner/admin for each endpoint; update cannot re-assign the partner; create only for your own partner).
+- `PUBLIC_ENDPOINTS.md` regenerated (217 -> 212 public), `AUDIT.md`, `FRONTEND_UPDATES.md`, this file.
 
-Behaviour impact: the 12 admin URLs need `Authorization: Bearer <admin token>` (anonymous 401, others 403). `track-shipment/` needs a token. Anything that called these without a login (for example a company screen that prints labels or lists its delivered products) will now fail: company-side screens should use the company-scoped endpoints (`company-return-orders` etc.) or be added as an owner-scoped variant on request.
+Behaviour impact: the five URLs need `Authorization: Bearer <token>` of the partner's own login (or an admin). Requests for another partner's id get 403. A partner with no linked login (`MarketingPartner.user` empty) can only be served by an admin until one is linked. Responses are otherwise unchanged; the wallet endpoint now actually returns data.
 Migrations: none. Env vars: none.
 
-Verification: `python manage.py test core product accounts admin_profile AI commission shiprocket payment order state` — 101 tests OK on SQLite; `manage.py check` clean. Not run against a live Shiprocket.
+Verification: `python manage.py test core product accounts admin_profile AI enquiry commission shiprocket payment order state` — 106 tests OK on SQLite; `manage.py check` clean.
 
-Still open (PUBLIC_ENDPOINTS.md): bank-details create/update/retrieve, marketing-partner wallet and order-commission, agreement list/download, enquiry lists and counts, master-data create/update/delete in `state/*` and `olx/*`, FCM test, `AI/admin/*`, PropertyUpdate/Approve.
+Still open (PUBLIC_ENDPOINTS.md): enquiry lists and counts, agreement list/download, master-data create/update/delete in `state/*` and `olx/*`, FCM test, `AI/admin/*`, PropertyUpdate/Approve.

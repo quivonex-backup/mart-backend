@@ -2,8 +2,10 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q, Sum
 from rest_framework.views import APIView
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from enquiry.access import can_access_partner
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAdminUser
@@ -744,7 +746,9 @@ class ShiprocketDeliveryWebhookAPIView(APIView):
 
 class MarketingPartnerOrderCommissionAPIView(APIView):
 
-    # permission_classes = [IsAdminUser]
+    # Only the partner themselves or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -810,6 +814,15 @@ class MarketingPartnerOrderCommissionAPIView(APIView):
                     "message": "Marketing Partner not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        if not can_access_partner(request.user, marketing_partner):
+            return Response(
+                {
+                    "success": False,
+                    "message": "You are not allowed to access this marketing partner."
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         # ======================================================
@@ -944,7 +957,9 @@ class MarketingPartnerOrderCommissionAPIView(APIView):
 
 class MarketingPartnerWalletDetailsAPIView(APIView):
 
-    # permission_classes = [IsAdminUser]
+    # Only the partner themselves or an admin (checked in post).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
 
@@ -997,6 +1012,15 @@ class MarketingPartnerWalletDetailsAPIView(APIView):
                     "message": "Marketing Partner not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
+            )
+
+        if not can_access_partner(request.user, marketing_partner):
+            return Response(
+                {
+                    "success": False,
+                    "message": "You are not allowed to access this marketing partner."
+                },
+                status=status.HTTP_403_FORBIDDEN
             )
 
         # ==============================================
